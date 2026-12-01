@@ -84,6 +84,12 @@ node tools/simulator/m2.mjs --mode random --date 2026-11-21 --users 100 --versio
 
 事件契约、指标口径和接入示例见 [事件字典](EVENT_DICTIONARY.md)、[指标定义](METRICS_DEFINITION.md)和 [客户端接入指南](CLIENT_INTEGRATION_GUIDE.md)。实测结果见 [M2 最终验收报告](M2_FINAL_ACCEPTANCE_REPORT.md)。
 
+## M3.1 客户端 SDK
+
+下载 [GameAnalyticsSDK v1.0.0 源码包](sdk/typescript/release/GameAnalyticsSDK-v1.0.0.zip)，将其中的 `src/` 复制到游戏工程。浏览器预览可选用随包提供的浏览器适配器，TikTok 小游戏使用由游戏工程提供的宿主适配器。初始化、全部标准事件示例与联调步骤见 [SDK 接入指南](sdk/typescript/SDK_INTEGRATION_GUIDE.md)。
+
+在 `sdk/typescript` 中执行 `npm ci`、`npm run check` 和 `npm test` 可复现编译及单元测试。为 `npm run test:integration` 提供指向构建后 Go 服务和本地 `mongod` 的 `M1_ANALYTICS`、`M1_MONGOD` 环境变量，测试会启动独立实例和数据库。实际结果见 [SDK 验收报告](sdk/typescript/SDK_ACCEPTANCE_REPORT.md)。
+
 ## 配置
 
 完整参数及取值范围见 [config.example.yaml](config.example.yaml)。配置优先级从低到高为程序默认值、YAML、非空的 `ANALYTICS_*` 环境变量。默认从进程工作目录读取 `config.yaml`，文件缺失时可继续用默认值和环境变量启动。通过 `-config` 指定的文件必须存在。未知字段、非法值或不允许的配置组合会导致服务退出并输出诊断。

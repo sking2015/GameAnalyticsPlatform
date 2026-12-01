@@ -1,0 +1,14 @@
+{
+  "name": "gameanalytics-sdk",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "check": "tsc -p tsconfig.core.json && tsc -p tsconfig.json",
+    "build:test": "tsc -p tsconfig.test.json",
+    "test": "npm run build:test && node --test test/unit.test.mjs",
+    "test:integration": "npm run build:test && node --test test/backend.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "4.1.6"
+  }
+}
