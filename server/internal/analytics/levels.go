@@ -131,7 +131,7 @@ func (d data) anomalies() Section {
 	type device struct{ model, version string }
 	types := map[exception]*exceptionCount{}
 	devices := map[device]*exceptionCount{}
-	trace := table("exception_trace", "最近 30 条异常", "事件时间", "游戏", "匿名用户", "会话", "类型", "错误码", "阶段", "设备", "版本")
+	trace := table("exception_trace", "最近 30 条异常", "事件时间", "游戏", "匿名用户", "会话", "类型", "错误码", "阶段", "设备", "版本", "平台")
 	trace.Trace = true
 	for i := len(d.events) - 1; i >= 0; i-- {
 		e := d.events[i]
@@ -162,7 +162,7 @@ func (d data) anomalies() Section {
 		}
 		if len(trace.Rows) < 30 {
 			trace.row(e.Timestamp.In(d.Zone).Format(time.RFC3339), e.GameID, e.AnonymousID, e.SessionID,
-				k.kind, k.code, k.stage, v.model, v.version)
+				k.kind, k.code, k.stage, v.model, v.version, e.Platform)
 		}
 	}
 	a := table("exception_types", "异常类型", "类型", "错误码", "阶段", "事件数", "受影响用户")

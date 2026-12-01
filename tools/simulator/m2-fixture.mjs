@@ -166,3 +166,20 @@ export function generate({ mode, date, zone, users, version, device, online, pla
   }
   return { initial: initial.reverse(), late: late.reverse() }
 }
+
+export function capacityEvents(date, zone, offset, count) {
+  const anchor = noon(date, zone)
+  return Array.from({ length: count }, (_, j) => {
+    const index = offset + j
+    const user = Math.floor(index / 50)
+    const step = index % 50
+    const name = ['app_boot', 'game_ready', 'home_enter', 'level_start', 'level_complete'][step] || 'session_heartbeat'
+    return {
+      event_id: `capacity-${date}-${index}`, schema_version: 1, event_name: name,
+      anonymous_id: `capacity-u${user}`, session_id: `capacity-s${user}`, sequence: step + 1,
+      timestamp: new Date(anchor + index * 30).toISOString(), elapsed_ms: step * 30,
+      platform: user % 2 ? 'web' : 'tiktok', game_version: user % 2 ? '1.1.0' : '1.0.0',
+      properties: step === 3 || step === 4 ? { level: 1, attempt_id: 'first' } : {},
+    }
+  })
+}

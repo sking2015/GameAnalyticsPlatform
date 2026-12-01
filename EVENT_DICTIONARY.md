@@ -2,7 +2,7 @@
 
 ## 公共协议
 
-沿用 M1 的 `POST /api/v1/events/batch` 和 `schema_version: 1`。批次包含 `game_id`、`environment` 和事件数组。每条事件仍需要 `event_id`、`event_name`、`anonymous_id`、`session_id`、`sequence`、`timestamp`、`elapsed_ms`、`game_version`、`platform`、`properties` 和协议版本。时间为 RFC3339，服务将其转为 UTC BSON Date 并写入接收时间。SDK 单会话内递增 `sequence`，重传沿用原事件 ID 和事件时间。安装 ID 用于同游戏内去重。
+沿用 M1 的 `POST /api/v1/events/batch` 和 `schema_version: 1`。批次包含 `game_id`、`environment` 和事件数组。每条事件仍需要 `event_id`、`event_name`、`anonymous_id`、`session_id`、`sequence`、`timestamp`、`elapsed_ms`、`game_version`、`platform`、`properties` 和协议版本。时间为 RFC3339，服务将其转为 UTC BSON Date 并写入接收时间。SDK 单会话内递增 `sequence`，重传沿用原事件 ID 和事件时间。运营分析按游戏、平台和匿名安装 ID 识别安装。原始事件去重键仍为游戏和 event_id。
 
 下表的必填属性指事件参与 M2 指标所需的业务契约。M1 上报校验与存量事件兼容。缺少关联字段或类型不符时，仍保留基础事件计数，相关样本按指标定义归入未知或跳过关联。通用维度推荐随会话的启动及有效活动事件上报，异常、广告、关卡事件也可携带。
 
@@ -17,7 +17,7 @@
 | `level` | 正整数 | 从 1 开始的业务关卡编号 |
 | `error_code` | 字符串 | 稳定业务错误码 |
 | `stage` | 字符串 | 建议为 `engine_init`、`subpackage_load`、`login`、`player_data_init`、`scene_load`、`first_interactive` |
-| 各关联 ID | 非空字符串 | 至少在同游戏、同用户、同会话内唯一。一次尝试或调用的关联事件共用 ID |
+| 各关联 ID | 非空字符串 | 至少在同游戏、平台、安装和会话内唯一。一次尝试或调用的关联事件共用 ID |
 
 分析投影只读取计算所需的标量。分析用字符串最多 128 字符；版本、平台等公共字段沿用 M1 限制。事件属性中避免放入姓名、登录凭证、玩家输入或精确位置。
 
@@ -40,7 +40,7 @@
 | 事件 | 必填业务属性 | 可选属性 | 含义 |
 | --- | --- | --- | --- |
 | `home_enter`、`tutorial_start`、`tutorial_complete` | scene（字符串） | duration_ms | 首页、新手教程开始及完成 |
-| `level_start` | level、attempt_id | scene | 一次关卡尝试开始；重试生成新的 attempt_id |
+| `level_start` | level、attempt_id | scene | 一次关卡尝试开始。SDK 内部的 level_attempt_id 写为协议属性 attempt_id，每次重试生成新值 |
 | `level_complete` | level、attempt_id | duration_ms、scene | 对应尝试成功通关 |
 | `level_fail` | level、attempt_id | duration_ms、reason、scene | 对应尝试明确失败 |
 
@@ -50,7 +50,7 @@
 | --- | --- | --- | --- |
 | `ad_opportunity` | placement（字符串）、opportunity_id | level | 一次可触发广告机会 |
 | `ad_button_click` | opportunity_id | ad_trace_id、placement、level | 玩家点击前述机会 |
-| `ad_show_request` | ad_trace_id、opportunity_id、placement | preload_id、level、reward_expected（布尔） | 发起一次 SDK 展示调用；每次重试生成新的 ad_trace_id |
+| `ad_show_request` | ad_trace_id、opportunity_id、placement | preload_id、level、reward_expected（布尔） | 发起一次 SDK 展示调用。每次重试生成新的 ad_trace_id，实际使用预加载才带上对应 preload_id |
 | `ad_show_success` | ad_trace_id | duration_ms、placement | SDK 展示调用成功结果 |
 | `ad_show_fail` | ad_trace_id、error_code | duration_ms、placement | SDK 展示调用失败结果 |
 | `ad_complete`、`ad_skip` | ad_trace_id | placement、duration_ms | SDK 完整观看、跳过回调 |
@@ -68,4 +68,4 @@
 | `shortcut_result`、`sidebar_reward_claim` | source、result | error_code | 添加快捷方式或侧边栏领奖结果 |
 | `runtime_error`、`network_error` | error_code | stage、sanitized_message（字符串） | 运行时或网络异常。消息须先去除凭证和个人信息 |
 
-真实 Cocos Creator / TikTok 事件的可采集位置与字段由 M3 验证。
+触发时机、上报重试及 Cocos Creator 2.4.x 代码示例见 [客户端接入指南](CLIENT_INTEGRATION_GUIDE.md)。真实项目中的回调与桥接方式由 M3 真机验证。

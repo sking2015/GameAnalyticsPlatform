@@ -49,7 +49,7 @@ mkdir -p .local
 
 从其他目录启动时，可通过 `-config` 指定文件，例如 `/opt/game-analytics/analytics -config /etc/game-analytics/config.production.yaml`。从 `server` 目录直接运行源码可用 `go run ./cmd/analytics -config ../config.yaml`。
 
-在浏览器打开 `http://127.0.0.1:8080/`。服务自动创建 `events` 集合、校验规则及五个索引。初始化期间存活检查返回 200，就绪检查和有效上报返回 503。MongoDB 可用后，服务会自动完成初始化。静态页面和 API 由同一个服务提供。开发前端时可在 `dashboard` 下运行 `npm.cmd run dev`，Vite 会把 API 和健康检查代理到本机 8080。
+在浏览器打开 `http://127.0.0.1:8080/`。服务自动初始化 `events`、`users` 与 `user_daily_activity` 及相应索引，升级既有数据库时会回填尚存的事件。初始化期间存活检查返回 200，就绪检查和有效上报返回 503。MongoDB 可用后服务会自动重试。静态页面和 API 由同一个服务提供。开发前端时可在 `dashboard` 下运行 `npm.cmd run dev`，Vite 会把 API 和健康检查代理到本机 8080。
 
 ## 模拟上报
 
@@ -82,7 +82,7 @@ node tools/simulator/m2.mjs --mode random --date 2026-11-21 --users 100 --versio
 
 模拟器通过真实上报接口写入数据，固定使用 `test` 环境。建议在独立测试库或测试游戏中运行。固定模式默认复用设计中的 10 位玩家与 2026-11-28 日期，可用 `--date` 改成较早的日期以验证成熟的 D7。相同参数重跑时沿用事件 ID，可用 `--delivery initial` 和 `--delivery late` 分开验证迟到补报。随机模式支持 `--seed` 重现样本。命令会跳过未来时间的事件并显示数量。使用 `--zone` 与看板的统计时区对齐。
 
-事件契约、指标口径及实际验收记录见 [事件字典](EVENT_DICTIONARY.md)、[指标定义](METRICS_DEFINITION.md)和 [M2 验收报告](M2_ACCEPTANCE_REPORT.md)。
+事件契约、指标口径和接入示例见 [事件字典](EVENT_DICTIONARY.md)、[指标定义](METRICS_DEFINITION.md)和 [客户端接入指南](CLIENT_INTEGRATION_GUIDE.md)。实测结果见 [M2 最终验收报告](M2_FINAL_ACCEPTANCE_REPORT.md)。
 
 ## 配置
 
@@ -114,7 +114,7 @@ node tools/simulator/m2.mjs --mode random --date 2026-11-21 --users 100 --versio
 | `ingest.max_body_bytes` | `ANALYTICS_MAX_BODY_BYTES` | 262144 |
 | `ingest.max_properties_bytes` | `ANALYTICS_MAX_PROPERTIES_BYTES` | 16384 |
 
-服务启动需要数据库用户具备创建集合及索引、修改集合及 TTL、读取和写入事件的权限。事件日期和服务接收日期都以 UTC 的 BSON Date 保存。部署独立环境时使用不同数据库和数据库账号。
+服务需要数据库账号具备创建集合和索引、修改集合及 TTL、移除旧 TTL 索引以及读写业务集合的权限。首次升级会将原始事件的全量 TTL 索引迁为部分 TTL 索引，历史投影确认后原始事件才能过期。统计时区随历史库固定，换时区需使用独立库或迁移。原始事件和服务接收以 UTC BSON Date 保存。部署独立环境时使用不同数据库和数据库账号。
 
 生产服务使用回环地址，公网 HTTPS 由同机反向代理终止。代理必须保留原始 Host，并覆盖转发协议和客户端 IP。以下为 HTTPS 虚拟主机中的转发配置。
 
@@ -189,7 +189,11 @@ $env:M1_ANALYTICS = (Resolve-Path .local/analytics.exe).Path
 # 可选。有此项时执行真实浏览器断言并保存 PNG。
 $env:M1_BROWSER = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 node --test tools/simulator/m1.integration.test.mjs
+$env:M2_CAPACITY = '1'
 node --test tools/simulator/m2.integration.test.mjs
+Push-Location server
+go test -count=1 ./...
+Pop-Location
 ```
 
-先构建前端，再运行集成测试。脚本生成独立的 YAML 测试配置，通过默认文件和 `-config` 分别启动服务。脚本只启动新的回环监听进程，使用独立数据目录和测试库，并在结束时关闭自己启动的进程。每次运行的日志和截图保存在 `.local/m1-test-*`。实际验收结果见 [M1_ACCEPTANCE_REPORT.md](M1_ACCEPTANCE_REPORT.md)。
+先构建前端，再运行集成测试。脚本生成独立的 YAML 配置，在回环端口创建测试库并在结束时关闭自己启动的进程。设置 `M2_CAPACITY=1` 时验证 10,000、50,000 和 100,000 条真实 HTTP 上报的容量边界。设置 `M1_MONGOD` 后，Go 测试还会启动自己的 MongoDB TTL 测试实例。日志、截图和容量 JSON 保存到忽略的 `.local/m1-test-*` 和 `.local/m2-test-*`。M1 的原始验收见 [M1 验收报告](M1_ACCEPTANCE_REPORT.md)。

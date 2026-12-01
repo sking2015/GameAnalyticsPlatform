@@ -18,7 +18,6 @@ var PropertyNames = []string{"device_model", "os", "network_type", "online_mode"
 	"stage", "stage_trace_id", "duration_ms", "result", "error_code", "level", "attempt_id", "scene",
 	"placement", "opportunity_id", "ad_trace_id", "preload_id", "reward_expected"}
 
-type User struct{ Game, ID string }
 type sessionID struct {
 	User
 	ID string
@@ -83,10 +82,11 @@ type data struct {
 	sessions    map[sessionID][]model.Event
 	firstBoot   map[User]model.Event
 	firstActive map[User]model.Event
+	days        map[User][]DailyActivity
 }
 
-func Build(ctx context.Context, q Query, events, firsts []model.Event) (Report, error) {
-	d := data{q, events, map[User][]model.Event{}, map[sessionID][]model.Event{}, map[User]model.Event{}, map[User]model.Event{}}
+func Build(ctx context.Context, q Query, events []model.Event, firsts []UserHistory, days []DailyActivity) (Report, error) {
+	d := data{q, events, map[User][]model.Event{}, map[sessionID][]model.Event{}, map[User]model.Event{}, map[User]model.Event{}, map[User][]DailyActivity{}}
 	slices.SortFunc(events, compare)
 	for _, event := range events {
 		key := userOf(event)
@@ -94,12 +94,16 @@ func Build(ctx context.Context, q Query, events, firsts []model.Event) (Report, 
 		d.users[key] = append(d.users[key], event)
 		d.sessions[session] = append(d.sessions[session], event)
 	}
-	for _, e := range firsts {
-		if e.EventName == "app_boot" {
-			d.firstBoot[userOf(e)] = e
-		} else {
-			d.firstActive[userOf(e)] = e
+	for _, h := range firsts {
+		if h.Boot != nil {
+			d.firstBoot[h.User] = h.Boot.event(h.User, "app_boot")
 		}
+		if h.Active != nil {
+			d.firstActive[h.User] = h.Active.event(h.User, "")
+		}
+	}
+	for _, row := range days {
+		d.days[row.User] = append(d.days[row.User], row)
 	}
 	report := Report{From: q.From, To: q.To, TimeZone: q.Zone.String()}
 	for _, section := range []func() Section{d.overview, d.startup, d.funnel, d.levels, d.anomalies, d.ads, d.retention} {
@@ -111,7 +115,7 @@ func Build(ctx context.Context, q Query, events, firsts []model.Event) (Report, 
 	return report, ctx.Err()
 }
 
-func userOf(e model.Event) User         { return User{e.GameID, e.AnonymousID} }
+func userOf(e model.Event) User         { return Identity(e) }
 func sessionOf(e model.Event) sessionID { return sessionID{userOf(e), e.SessionID} }
 
 func compare(a, b model.Event) int {
@@ -129,7 +133,7 @@ func active(e model.Event) bool { return slices.Contains(ActivityNames, e.EventN
 func in(t, from, to time.Time) bool { return !t.Before(from) && t.Before(to) }
 
 func (q Query) matches(e model.Event) bool {
-	return in(e.Timestamp, q.From, q.To) && (q.Version == "" || q.Version == e.GameVersion) &&
+	return in(e.Timestamp, q.From, q.To) && !e.Timestamp.After(q.Now) && (q.Version == "" || q.Version == e.GameVersion) &&
 		(q.Platform == "" || q.Platform == e.Platform)
 }
 
@@ -232,8 +236,13 @@ func (d data) overview() Section {
 			last = e.ReceivedAt
 		}
 		sessions[sessionOf(e)] = true
-		if active(e) {
-			activeUsers[userOf(e)] = true
+	}
+	for user, days := range d.days {
+		for _, day := range days {
+			if d.activeDay(day) {
+				activeUsers[user] = true
+				break
+			}
 		}
 	}
 	for _, e := range d.firstActive {
@@ -255,11 +264,9 @@ func (d data) mode(e model.Event) string {
 	if mode := str(e, "online_mode"); mode == "online" || mode == "offline" {
 		return mode
 	}
-	for _, s := range d.sessions[sessionOf(e)] {
-		if compare(s, e) > 0 {
-			break
-		}
-		if s.EventName == "offline_mode_enter" {
+	first := SnapshotOf(e)
+	for _, day := range d.days[userOf(e)] {
+		if day.Session == e.SessionID && day.Offline != nil && !first.Before(*day.Offline) {
 			return "offline"
 		}
 	}
@@ -270,13 +277,15 @@ func (d data) entry(e model.Event) string {
 	if value := str(e, "launch_source"); value != "" {
 		return value
 	}
-	for _, s := range d.sessions[sessionOf(e)] {
-		if compare(s, e) > 0 {
-			break
+	first := SnapshotOf(e)
+	var entry *Snapshot
+	for _, day := range d.days[userOf(e)] {
+		if day.Session == e.SessionID && day.Entry != nil && !first.Before(*day.Entry) && (entry == nil || day.Entry.Before(*entry)) {
+			entry = day.Entry
 		}
-		if value := str(s, "launch_source"); value != "" {
-			return value
-		}
+	}
+	if entry != nil {
+		return entry.Entry
 	}
 	return "unknown"
 }

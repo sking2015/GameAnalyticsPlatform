@@ -60,6 +60,7 @@ func run(log *slog.Logger, configPath string) error {
 			if err == nil {
 				initialized.Store(true)
 				log.Info("database initialized", "database", cfg.Database)
+				reconcileHistory(ctx, store, log)
 				return
 			}
 			log.Warn("database initialization will retry", "error", err)
@@ -90,5 +91,23 @@ func run(log *slog.Logger, configPath string) error {
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return server.Shutdown(shutdown)
+	}
+}
+
+func reconcileHistory(ctx context.Context, store *repository.Store, log *slog.Logger) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			work, cancel := context.WithTimeout(ctx, 8*time.Second)
+			err := store.ReconcileHistory(work)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Warn("retry projected user history", "error", err)
+			}
+		}
 	}
 }

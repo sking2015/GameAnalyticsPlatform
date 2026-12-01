@@ -1,7 +1,5 @@
 package analytics
 
-import "gameanalytics/internal/model"
-
 type retentionCount struct {
 	users    int
 	returned [3]int
@@ -31,22 +29,17 @@ func (d data) retention() Section {
 		}
 		day := d.day(e.Timestamp)
 		label := day.Format("2006-01-02")
-		end := day.AddDate(0, 0, 1)
 		var highest int64
 		var returned [3]bool
-		for _, event := range d.users[u] {
-			if event.Timestamp.Before(e.Timestamp) {
-				continue
+		for _, activity := range d.days[u] {
+			if activity.Day == label {
+				highest = max(highest, activity.HighestLevel)
 			}
-			if event.Timestamp.Before(end) && is(event, "level_complete") && level(event) > highest {
-				highest = level(event)
-			}
-			if !active(event) {
+			if len(activity.ActiveVersions) == 0 {
 				continue
 			}
 			for i, n := range offsets {
-				start := day.AddDate(0, 0, n)
-				if in(event.Timestamp, start, start.AddDate(0, 0, 1)) {
+				if activity.Day == day.AddDate(0, 0, n).Format("2006-01-02") {
 					returned[i] = true
 				}
 			}
@@ -98,19 +91,4 @@ func (d data) retention() Section {
 		entry.row(name, counts[name], len(users[name]))
 	}
 	return Section{"retention", "用户留存", []Table{t, entry}}
-}
-
-// Candidates are selected from the requested interval. First events are then
-// fetched independently of the report's version and platform filters.
-func Candidates(q Query, events []model.Event) map[string][]string {
-	seen := map[User]bool{}
-	games := map[string][]string{}
-	for _, e := range events {
-		u := userOf(e)
-		if !seen[u] && q.matches(e) && (active(e) || is(e, "app_boot")) {
-			seen[u] = true
-			games[u.Game] = append(games[u.Game], u.ID)
-		}
-	}
-	return games
 }

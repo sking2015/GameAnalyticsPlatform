@@ -153,7 +153,7 @@ async function inspectTrace(trace: Trace) {
   filters.game_id = trace.game
   await nextTick()
   filters.event_name = ''
-  filters.platform = ''
+  filters.platform = trace.platform
   filters.anonymous_id = trace.user
   filters.session_id = trace.session ?? ''
   filters.from_local = trace.from

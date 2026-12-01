@@ -88,3 +88,24 @@ func TestLoginLockExpires(t *testing.T) {
 		t.Fatalf("lock did not clear after its window: %s", after)
 	}
 }
+
+func TestProductionRejectsTestIngest(t *testing.T) {
+	cfg := config.Config{
+		Environment: "production", Games: map[string]bool{"real-game": true}, IngestToken: "fixture-token",
+		Concurrent: 1, Timeout: time.Second, BodyMax: 1 << 18,
+	}
+	// A nil store makes any attempt to write a test batch fail this test.
+	handler := Router(t.Context(), cfg, nil, func() bool { return true }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for _, body := range []string{
+		`{"environment":"test","game_id":"real-game","events":[]}`,
+		`{"environment":"production","game_id":"demo-game","events":[]}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "https://ingest.example/api/v1/events/batch", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer fixture-token")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "game_id or environment is not allowed") {
+			t.Fatalf("production did not reject a test scope: %d %s", response.Code, response.Body.String())
+		}
+	}
+}

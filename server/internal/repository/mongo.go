@@ -23,6 +23,7 @@ type Store struct {
 	events *mongo.Collection
 	ttl    int32
 	env    string
+	zone   *time.Location
 }
 
 func Open(c config.Config) (*Store, error) {
@@ -32,7 +33,7 @@ func Open(c config.Config) (*Store, error) {
 		return nil, err
 	}
 	db := client.Database(c.Database)
-	return &Store{client, db, db.Collection("events"), c.TTLSeconds, c.Environment}, nil
+	return &Store{client, db, db.Collection("events"), c.TTLSeconds, c.Environment, c.Zone}, nil
 }
 
 func (s *Store) Close(ctx context.Context) error { return s.client.Disconnect(ctx) }
@@ -87,20 +88,12 @@ func (s *Store) Initialize(ctx context.Context) error {
 		{Keys: fields("game_id", "-timestamp", "-_id"), Options: options.Index().SetName("game_time")},
 		{Keys: fields("game_id", "session_id", "sequence"), Options: options.Index().SetName("game_session")},
 		{Keys: fields("game_id", "event_name", "-timestamp"), Options: options.Index().SetName("game_event_time")},
-		{Keys: fields("game_id", "anonymous_id", "event_name", "timestamp"), Options: options.Index().SetName("analytics_user_activity")},
+		{Keys: fields(pendingField), Options: options.Index().SetName("history_projection")},
 	})
 	if err != nil {
 		return fmt.Errorf("events indexes: %w", err)
 	}
-	_, err = s.events.Indexes().CreateOne(ctx, mongo.IndexModel{
-		Keys: fields("received_at"), Options: options.Index().SetName("receipt_ttl").SetExpireAfterSeconds(s.ttl),
-	})
-	if errors.As(err, &command) && command.Code == 85 {
-		err = s.db.RunCommand(ctx, bson.D{{Key: "collMod", Value: "events"}, {
-			Key: "index", Value: bson.M{"name": "receipt_ttl", "expireAfterSeconds": s.ttl},
-		}}).Err()
-	}
-	return err
+	return s.initializeHistory(ctx)
 }
 
 type Receipt struct {
@@ -110,8 +103,13 @@ type Receipt struct {
 
 func (s *Store) Insert(ctx context.Context, events []model.Event) (Receipt, error) {
 	writes := make([]mongo.WriteModel, len(events))
+	games := map[string][]string{}
 	for i, event := range events {
-		writes[i] = mongo.NewInsertOneModel().SetDocument(event)
+		writes[i] = mongo.NewInsertOneModel().SetDocument(struct {
+			model.Event `bson:",inline"`
+			Pending     bool `bson:"history_pending"`
+		}{event, true})
+		games[event.GameID] = append(games[event.GameID], event.EventID)
 	}
 	result, err := s.events.BulkWrite(ctx, writes, options.BulkWrite().SetOrdered(false))
 	duplicates := 0
@@ -129,6 +127,14 @@ func (s *Store) Insert(ctx context.Context, events []model.Event) (Receipt, erro
 	}
 	if result == nil || !result.Acknowledged || int(result.InsertedCount)+duplicates != len(events) {
 		return Receipt{}, errors.New("database did not confirm all writes")
+	}
+	scope := make(bson.A, 0, len(games))
+	for game, ids := range games {
+		scope = append(scope, bson.M{"game_id": game, "event_id": bson.M{"$in": ids}})
+	}
+	// Read the stored copy so retries cannot change history using a modified payload.
+	if _, err := s.projectPending(ctx, bson.M{"$or": scope, pendingField: bson.M{"$in": bson.A{nil, true}}}, int64(len(events))); err != nil {
+		return Receipt{}, fmt.Errorf("project user history: %w", err)
 	}
 	return Receipt{Accepted: int(result.InsertedCount), Duplicates: duplicates}, nil
 }

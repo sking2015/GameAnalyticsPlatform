@@ -8,7 +8,7 @@ type Cell = string | number | Rate | null
 interface ReportTable { id: string; title: string; columns: string[]; rows: Cell[][]; trace?: boolean }
 interface Section { id: string; title: string; tables: ReportTable[] }
 interface Report { from: string; to: string; time_zone: string; sections: Section[] }
-export interface Trace { game: string; user: string; session?: string; from: string; to: string }
+export interface Trace { game: string; user: string; session?: string; platform: string; from: string; to: string }
 
 const props = defineProps<{ games: string[]; timeZone: string }>()
 const emit = defineEmits<{ unauthorized: []; trace: [trace: Trace] }>()
@@ -71,7 +71,7 @@ async function load() {
 function inspect(row: Cell[], bySession: boolean) {
   if (!report.value) return
   emit('trace', {
-    game: String(row[1]), user: String(row[2]), session: bySession ? String(row[3]) : undefined,
+    game: String(row[1]), user: String(row[2]), session: bySession ? String(row[3]) : undefined, platform: String(row[9]),
     from: report.value.from.slice(0, 19), to: report.value.to.slice(0, 19),
   })
 }

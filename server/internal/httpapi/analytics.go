@@ -66,6 +66,8 @@ func (a api) analyticsReport(c *gin.Context) {
 	}
 	scope.From = start.AddDate(0, 0, -1)
 	scope.To = end.AddDate(0, 0, 7)
+	scope.Platform = q.Platform
+	dailyScope := scope
 	if now.Before(scope.To) {
 		scope.To = now
 	}
@@ -79,12 +81,21 @@ func (a api) analyticsReport(c *gin.Context) {
 		a.dbFailure(c, "analytics events", err)
 		return
 	}
-	firsts, err := a.store.AnalyticsFirsts(ctx, analytics.Candidates(q, events))
+	days, err := a.store.AnalyticsDaily(ctx, dailyScope)
+	if errors.Is(err, repository.ErrDailyLimit) {
+		fail(c, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err != nil {
+		a.dbFailure(c, "analytics daily activity", err)
+		return
+	}
+	firsts, err := a.store.AnalyticsFirsts(ctx, analytics.Candidates(q, events, days))
 	if err != nil {
 		a.dbFailure(c, "analytics history", err)
 		return
 	}
-	report, err := analytics.Build(ctx, q, events, firsts)
+	report, err := analytics.Build(ctx, q, events, firsts, days)
 	if err != nil {
 		a.dbFailure(c, "analytics report", err)
 		return

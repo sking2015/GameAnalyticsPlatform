@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"time"
 
+	"gameanalytics/internal/analytics"
 	"gameanalytics/internal/config"
 	"gameanalytics/internal/model"
 	"gameanalytics/internal/repository"
@@ -28,7 +29,8 @@ type Store interface {
 	List(context.Context, repository.Filter, int, int, bool) ([]model.Event, bool, error)
 	FilterValues(context.Context, repository.Filter, string, string) ([]string, error)
 	AnalyticsEvents(context.Context, repository.Filter) ([]model.Event, error)
-	AnalyticsFirsts(context.Context, map[string][]string) ([]model.Event, error)
+	AnalyticsFirsts(context.Context, []analytics.User) ([]analytics.UserHistory, error)
+	AnalyticsDaily(context.Context, repository.Filter) ([]analytics.DailyActivity, error)
 }
 
 type api struct {

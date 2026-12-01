@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { captureAnalytics } from './capture.mjs'
 import { sendBatch } from './fixture.mjs'
-import { recentDate } from './m2-fixture.mjs'
+import { capacityEvents, recentDate } from './m2-fixture.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const exec = promisify(execFile)
@@ -32,9 +32,9 @@ function reportTable(report, id) {
   return table.rows
 }
 
-function assertRate(value, n, d) {
-  assert.deepEqual(value, { n, d, value: d ? n / d : null })
-}
+const rate = (n, d) => ({ n, d, value: d ? n / d : null })
+const assertRate = (value, n, d) => assert.deepEqual(value, rate(n, d))
+const plusDays = (date, days) => new Date(Date.parse(date) + days * 86_400_000).toISOString().slice(0, 10)
 
 async function resources(api, mongo) {
   if (process.platform !== 'win32') return null
@@ -44,7 +44,7 @@ async function resources(api, mongo) {
   return { api: rows.find(process => process.Id === api.pid), mongo: rows.find(process => process.Id === mongo.pid) }
 }
 
-test('M2 validated reports over real HTTP and MongoDB', { timeout: 180_000 }, async t => {
+test('M2 validated reports over real HTTP and MongoDB', { timeout: 240_000 }, async t => {
   assert.ok(process.env.M1_MONGOD && process.env.M1_ANALYTICS, 'set M1_MONGOD and M1_ANALYTICS')
   const local = path.join(root, '.local')
   mkdirSync(local, { recursive: true })
@@ -62,7 +62,7 @@ mongodb:
   uri: "mongodb://127.0.0.1:${mongoPort}"
   database: game_analytics_m2_test
 games:
-  allowlist: [fixed-game, random-game, edge-game]
+  allowlist: [fixed-game, random-game, edge-game, mirror-game, status-game, capacity-game]
 dashboard:
   dir: ${JSON.stringify(path.resolve(process.env.M1_DASHBOARD || path.join(root, 'dashboard', 'dist')))}
   admin_user: ${credentials.username}
@@ -103,9 +103,9 @@ ingest:
   assert.equal(login.status, 204)
   const headers = { Cookie: login.headers.get('set-cookie').split(';')[0] }
   const url = (game, from, to = from, extra = {}) => base + '/api/v1/admin/analytics?' +
-    new URLSearchParams({ game_id: game, date_from: from, date_to: to, ...extra })
-  async function report(game, date, extra) {
-    const response = await fetch(url(game, date, date, extra), { headers, signal: AbortSignal.timeout(10_000) })
+    new URLSearchParams({ ...(game ? { game_id: game } : { all_games: 'true' }), date_from: from, date_to: to, ...extra })
+  async function report(game, date, extra, to = date) {
+    const response = await fetch(url(game, date, to, extra), { headers, signal: AbortSignal.timeout(10_000) })
     assert.equal(response.status, 200, await response.clone().text())
     return response.json()
   }
@@ -146,35 +146,73 @@ ingest:
     assertRate(launch[6], 3, 9)
     assertRate(launch[7], 2, 10)
     assert.deepEqual(launch.slice(8), [1, 8, 3187.5, 2500, 8000, 8000])
-    assert.equal(reportTable(fixed, 'launch_groups').find(row => row[1] === 'iPhone-14')[2], 5)
-    assert.deepEqual(reportTable(fixed, 'stages').find(row => row[0] === 'subpackage_load').slice(1, 4), [10, 9, 1])
-    assert.deepEqual(reportTable(fixed, 'funnel').map(row => row[1]), [10, 8, 8, 6, 4, 4, 3, 2, 1])
+    assert.deepEqual(reportTable(fixed, 'launch_groups'), [
+      ['版本', '1.0.0', ...launch],
+      ['系统', 'Android', 5, 4, rate(4,5), 1, 0, 0, rate(1,4), rate(1,5), 1, 4, 3875, 2500, 8000, 8000],
+      ['系统', 'iOS', 5, 4, rate(4,5), 1, 0, 0, rate(2,5), rate(1,5), 0, 4, 2500, 2000, 4000, 4000],
+      ['网络', 'cellular', 4, 3, rate(3,4), 1, 0, 0, rate(1,3), rate(1,4), 1, 3, 2500, 2500, 4000, 4000],
+      ['网络', 'wifi', 6, 5, rate(5,6), 1, 0, 0, rate(2,6), rate(1,6), 0, 5, 3600, 3000, 8000, 8000],
+      ['设备', 'Pixel-8', 5, 4, rate(4,5), 1, 0, 0, rate(1,4), rate(1,5), 1, 4, 3875, 2500, 8000, 8000],
+      ['设备', 'iPhone-14', 5, 4, rate(4,5), 1, 0, 0, rate(2,5), rate(1,5), 0, 4, 2500, 2000, 4000, 4000],
+    ])
+    assert.deepEqual(reportTable(fixed, 'stages'), [
+      ['login', 9, 6, 3, 0, 0, 9, 200, 200, 200, 200],
+      ['subpackage_load', 10, 9, 1, 0, 0, 10, 290, 290, 290, 290],
+    ])
+    const funnelCounts = [10, 8, 8, 6, 4, 4, 3, 2, 1]
+    assert.deepEqual(reportTable(fixed, 'funnel').map(row => row.slice(1)), funnelCounts.map((count, index) =>
+      [count, rate(count, funnelCounts[Math.max(0, index - 1)]), rate(count, 10)]))
     const [level1, level2] = reportTable(fixed, 'levels')
     assert.deepEqual(level1.slice(0, 3), [1, 6, 7])
     assertRate(level1[3], 2, 7)
     assertRate(level1[4], 1, 7)
     assertRate(level1[6], 4, 6)
     assertRate(level1[7], 2, 6)
-    assert.equal(level1[10], 2000)
-    assert.equal(level2[1], 3)
-    assert.ok(reportTable(fixed, 'exception_types').some(row => row[0] === 'runtime_error' && row[3] === 1 && row[4] === 1))
-    assert.ok(reportTable(fixed, 'exception_trace').every(row => row[1] === 'fixed-game' && row[2] && row[3]))
+    assert.deepEqual(level1.slice(8), [0, 4, 2000, 2000, 2000, 2000])
+    assert.deepEqual(level2, [2, 3, 3, rate(0,3), rate(0,3), 0, rate(0,3), rate(0,3), 0, 0, null, null, null, null])
+    assert.deepEqual(reportTable(fixed, 'exception_types'), [
+      ['ad_preload_fail', 'PRELOAD', 'unknown', 2, 2], ['ad_show_fail', 'SDK_SHOW', 'unknown', 1, 1],
+      ['login_result', 'LOGIN_TIMEOUT', 'unknown', 3, 3], ['network_error', 'TIMEOUT', 'gameplay', 1, 1],
+      ['runtime_error', 'SCENE', 'gameplay', 1, 1], ['startup_error', 'LOGIN_TIMEOUT', 'login', 1, 1],
+      ['startup_error', 'SUB_LOAD', 'subpackage_load', 1, 1], ['startup_stage_end', 'LOGIN_TIMEOUT', 'login', 3, 3],
+      ['startup_stage_end', 'SUB_LOAD', 'subpackage_load', 1, 1],
+    ])
+    assert.deepEqual(reportTable(fixed, 'exception_devices'), [['Pixel-8', '1.0.0', 6, 3], ['iPhone-14', '1.0.0', 8, 4]])
+    const trace = reportTable(fixed, 'exception_trace')
+    assert.equal(trace.length, 14)
+    assert.ok(trace.every((row, index) => row[1] === 'fixed-game' && row[2] && row[3] && (!index || Date.parse(row[0]) <= Date.parse(trace[index - 1][0]))))
+    const [, tracedGame, tracedUser, tracedSession] = trace.find(row => row[4] === 'runtime_error')
+    const traceQuery = new URLSearchParams({ game_id: tracedGame, anonymous_id: tracedUser, from: fixed.from, to: fixed.to })
+    for (const [endpoint, bySession] of [['events', false], [`sessions/${encodeURIComponent(tracedSession)}/events`, true]]) {
+      const response = await fetch(`${base}/api/v1/admin/${endpoint}?${traceQuery}`, { headers })
+      assert.equal(response.status, 200)
+      const { items } = await response.json()
+      assert.ok(items.some(event => event.event_name === 'runtime_error'))
+      assert.ok(items.every(event => event.anonymous_id === tracedUser && (!bySession || event.session_id === tracedSession)))
+    }
     const ads = Object.fromEntries(reportTable(fixed, 'ads_totals'))
     for (const [key, n, d] of [['广告触达率',4,8],['新用户首次广告触达率',4,8],['广告机会点击率',3,4],
       ['SDK 展示调用成功率',2,3],['完整观看率',1,2],['预加载成功率',1,3],['预加载命中率',1,2]]) assertRate(ads[key], n, d)
     assert.equal(ads['人均 SDK 展示调用成功次数'], .25)
     assert.deepEqual(reportTable(fixed, 'first_ad_levels'), [['1',1],['2',3]])
-    assert.deepEqual(reportTable(fixed, 'ad_waits').map(row => row[2]), [25000,450,150,750])
-    assert.deepEqual(reportTable(fixed, 'ad_rewards')[0], ['全部',0,0,0])
-    assert.equal(reportTable(fixed, 'ad_placements').length, 2)
-    const total = retentionRow(fixed, '全部', '全部')
-    assertRate(total[4], 2, 8)
-    assertRate(total[5], 1, 8)
-    assertRate(total[6], 1, 8)
-    assertRate(retentionRow(fixed, '在线状态', 'online')[4], 1, 6)
-    assertRate(retentionRow(fixed, '在线状态', 'offline')[4], 1, 2)
-    assert.equal(retentionRow(fixed, '首日最高通关关卡', '1')[3], 4)
-    assert.equal(retentionRow(fixed, '启动入口', 'shortcut')[3], 3)
+    assert.deepEqual(reportTable(fixed, 'ad_waits').map(row => row.slice(1)), [
+      [4,25000,20000,40000,40000], [2,450,150,750,750], [1,150,150,150,150], [1,750,750,750,750],
+    ])
+    assert.deepEqual(reportTable(fixed, 'ad_rewards'), [['全部',0,0,0], ['home_reward',0,0,0], ['level_reward',0,0,0]])
+    assert.deepEqual(reportTable(fixed, 'ad_placements'), [
+      ['home_reward',2,rate(1,2),1,rate(1,1),rate(0,1),rate(0,1),rate(0,1)],
+      ['level_reward',2,rate(2,2),2,rate(1,2),rate(1,1),rate(1,2),rate(1,1)],
+    ])
+    assert.deepEqual(reportTable(fixed, 'retention'), [
+      ['全部','全部',8,2,1,1], ['在线状态','offline',2,1,0,1], ['在线状态','online',6,1,1,0],
+      ['首日最高通关关卡','1',4,1,1,0], ['首日最高通关关卡','未观察到通关',4,1,0,1],
+      ['首次版本','1.0.0',8,2,1,1], ['启动入口','direct',3,2,0,0],
+      ['启动入口','shortcut',3,0,1,1], ['启动入口','sidebar',2,0,0,0],
+    ].map(([dimension,group,users,d1,d3,d7]) => [fixedDate,dimension,group,users,rate(d1,users),rate(d3,users),rate(d7,users)]))
+    assert.deepEqual(reportTable(fixed, 'entry_events'), [
+      ['shortcut_offer',3,3], ['shortcut_click',3,3], ['shortcut_result',3,3],
+      ['sidebar_offer',2,2], ['sidebar_click',2,2], ['sidebar_reward_claim',2,2],
+    ])
     const version = await report('fixed-game', fixedDate, { game_version: '1.0.0', platform: 'tiktok' })
     assertRate(retentionRow(version, '首次版本', '1.0.0')[4], 2, 8)
     t.diagnostic(JSON.stringify({ fixedDate, initial, late, repeat, overview, launch }))
@@ -226,6 +264,65 @@ ingest:
     assertRate(reportTable(linked, 'levels')[0][6], 0, 1)
   })
 
+  await t.test('multi-day deduplication, version and platform filters, and cross-game isolation', async () => {
+    const until = plusDays(fixedDate, 3)
+    const ranged = await report('fixed-game', fixedDate, { platform: 'tiktok' }, until)
+    const headline = result => reportTable(result, 'overview').slice(0, 4).map(row => row[1])
+    assert.deepEqual(headline(ranged), [8, 8, 13, 153])
+    assert.deepEqual(reportTable(ranged, 'retention').filter(row => row[1] === '全部').map(row => row.slice(0, 4)),
+      [8, 0, 0, 0].map((users, offset) => [plusDays(fixedDate, offset), '全部', '全部', users]))
+
+    for (const game of ['fixed-game', 'mirror-game']) {
+      const result = await simulate(game, fixedDate, '--platform', 'web', '--version', '2.0.0')
+      assert.deepEqual([result.accepted, result.duplicates], [155, 0])
+    }
+    assert.deepEqual(headline(await report('fixed-game', fixedDate)), [16, 16, 20, 294])
+    assert.deepEqual(headline(await report('fixed-game', fixedDate, { game_version: '2.0.0', platform: 'web' })), [8, 8, 10, 147])
+    assert.deepEqual(headline(await report('fixed-game', fixedDate, { game_version: '2.0.0', platform: 'tiktok' })), [0, 0, 0, 0])
+    const acrossGames = await report('', fixedDate, { game_version: '2.0.0', platform: 'web' })
+    assert.deepEqual(headline(acrossGames), [16, 16, 20, 294])
+    assertRate(retentionRow(acrossGames, '全部', '全部')[4], 4, 16)
+    for (const [field, expected] of [['platform', ['tiktok', 'web']], ['game_version', ['1.0.0', '2.0.0']]]) {
+      const query = new URLSearchParams({ game_id: 'fixed-game', date_from: fixedDate, date_to: fixedDate, field })
+      const response = await fetch(base + '/api/v1/admin/filter-values?' + query, { headers })
+      assert.equal(response.status, 200)
+      assert.deepEqual((await response.json()).values, expected)
+    }
+    t.diagnostic('Four days: 153 events, 13 sessions, eight unique active users; combined web cohorts: 294 events, 16 new users')
+  })
+
+  await t.test('active observation, timed-out observation, and real zero rates', async () => {
+    const now = Date.now() - 2000
+    const phase = { stage: 'engine_init', stage_trace_id: 'engine' }
+    const opening = [
+      ['app_boot', {}],
+      ['startup_stage_start', phase],
+    ]
+    const events = [
+      ...opening.map(([name, props], index) => [name, props, 'fresh', now + index * 100, index + 1]),
+      ['level_start', { level: 1, attempt_id: 'pending' }, 'fresh', now + 300, 3],
+      ...opening.map(([name, props], index) => [name, props, 'old', now - 3600_000 + index * 100, index + 1]),
+      ['game_ready', {}, 'old', now - 3600_000 + 61_000, 3],
+    ].map(([name, props, user, at, sequence]) => ({
+      event_id: `status-${user}-${sequence}`, event_name: name, anonymous_id: user, session_id: `status-${user}`,
+      timestamp: new Date(at).toISOString(), sequence, elapsed_ms: sequence * 100, schema_version: 1,
+      game_version: '1.0.0', platform: 'web', properties: props,
+    }))
+    const delivery = await sendBatch(base, { game_id: 'status-game', environment: 'test', events: events.reverse() }, token)
+    assert.equal(delivery.status, 200)
+    assert.deepEqual(await delivery.json(), { accepted: 6, duplicates: 0 })
+    const status = await report('status-game', recentDate(zone, 1), {}, recentDate(zone, 0))
+    const launch = reportTable(status, 'launch')[0]
+    assert.deepEqual(launch.slice(0, 6), [2, 0, rate(0,2), 0, 1, 1])
+    assertRate(launch[6], 0, 0)
+    assert.deepEqual(reportTable(status, 'stages'), [['engine_init',2,0,0,1,1,0,null,null,null,null]])
+    const level = reportTable(status, 'levels')[0]
+    assertRate(level[7], 0, 0)
+    assert.equal(level[8], 1)
+    assert.ok(reportTable(status, 'retention').filter(row => row[1] === '全部').every(row =>
+      row[4] === null && row[5] === null && row[6] === null))
+  })
+
   await t.test('random fixture, real pages and measured query cost', async () => {
     const date = recentDate(zone, 10)
     const users = process.env.M2_PERF_USERS || '500'
@@ -249,4 +346,68 @@ ingest:
     writeFileSync(path.join(run, 'performance.json'), JSON.stringify(metrics, null, 2))
     if (process.env.M1_BROWSER) await captureAnalytics({ base, credentials, run, port: await freePort(), game: 'random-game', date })
   })
+
+  if (process.env.M2_CAPACITY === '1') {
+    await t.test('10k, 50k and 100k events with concurrent HTTP reads and writes', async () => {
+      const date = recentDate(zone, 11)
+      const game = 'capacity-game'
+      const profile = []
+      async function send(gameId, offset) {
+        const events = capacityEvents(date, zone, offset, 50)
+        const response = await sendBatch(base, { game_id: gameId, environment: 'test', events }, token)
+        assert.equal(response.status, 200, await response.clone().text())
+        assert.deepEqual(await response.json(), { accepted: 50, duplicates: 0 })
+      }
+      let previous = 0
+      for (const n of [10_000, 50_000, 100_000]) {
+        const uploadStart = performance.now()
+        await Promise.all(Array.from({ length: 4 }, async (_, worker) => {
+          for (let offset = previous + 50 * worker; offset < n; offset += 200) await send(game, offset)
+        }))
+        const writeMs = Math.round(performance.now() - uploadStart)
+        previous = n
+        const before = await resources(api, mongo)
+        const timings = []
+        for (let i = 0; i < 5; i++) {
+          const started = performance.now()
+          const response = await fetch(url(game, date), { headers, signal: AbortSignal.timeout(8000) })
+          const body = await response.json()
+          timings.push(performance.now() - started)
+          if (n <= 50_000) {
+            assert.equal(response.status, 200, JSON.stringify(body.error))
+            assert.equal(reportTable(body, 'overview')[3][1], n)
+          } else {
+            assert.equal(response.status, 422, JSON.stringify(body.error))
+            assert.match(body.error, /50000/)
+            assert.equal(Object.hasOwn(body, 'sections'), false)
+          }
+        }
+        const after = await resources(api, mongo)
+        timings.sort((a,b) => a-b)
+        profile.push({ events: n, added: n === 10_000 ? n : n === 50_000 ? 40_000 : 50_000,
+          write_ms: writeMs, query_samples: timings.length, p50_ms: +timings[2].toFixed(1),
+          max_ms: +timings.at(-1).toFixed(1), http: n > 50_000 ? 422 : 200, before, after })
+        if (n === 10_000) {
+          const [reads] = await Promise.all([
+            Promise.all(Array.from({ length: 6 }, () => fetch(url(game, date), { headers }).then(async response => {
+              const result = await response.json()
+              if (response.status === 429) assert.equal(response.headers.get('Retry-After'), '1')
+              else {
+                assert.equal(response.status, 200, JSON.stringify(result.error))
+                assert.equal(reportTable(result, 'overview')[3][1], 10_000)
+              }
+              return response.status
+            }))),
+            Promise.all(Array.from({ length: 4 }, (_, worker) => send('edge-game', worker * 50))),
+          ])
+          assert.ok(reads.includes(200) && reads.includes(429), 'analysis concurrency limit was not exercised')
+          t.diagnostic(JSON.stringify({ concurrent_reads: reads, concurrent_uploads: 4, accepted: 200 }))
+        }
+      }
+      const narrowed = await report(game, date, { platform: 'web' })
+      assert.equal(reportTable(narrowed, 'overview')[3][1], 50_000)
+      writeFileSync(path.join(run, 'capacity.json'), JSON.stringify(profile, null, 2))
+      t.diagnostic(JSON.stringify(profile))
+    })
+  }
 })
