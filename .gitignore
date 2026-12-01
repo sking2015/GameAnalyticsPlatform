@@ -1,0 +1,8 @@
+/.local/
+/dashboard/node_modules/
+/dashboard/dist/
+*.exe
+# Runtime YAML and named variants can hold credentials.
+config.yaml
+config.*.yaml
+!config.example.yaml

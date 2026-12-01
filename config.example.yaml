@@ -1,0 +1,51 @@
+# Copy to config.yaml for local development. Keep real credentials in the
+# ignored runtime file or in environment overrides.
+server:
+  # HTTP listen address. Use a loopback IP for local administration.
+  addr: "127.0.0.1:8080"
+  # test or production; must match the database name suffix.
+  environment: test
+  # Shared concurrency limit for ingest and admin queries (1–128).
+  concurrency: 16
+  # Timeout for a database operation, in seconds (1–30).
+  timeout_seconds: 3
+
+mongodb:
+  # MongoDB connection URI. Quote the whole value, especially with credentials.
+  uri: "mongodb://127.0.0.1:27017"
+  # Separate name for each environment, ending in _test or _production.
+  database: game_analytics_test
+  # Retention measured from received_at, in days (1–3650).
+  ttl_days: 30
+
+games:
+  # Game IDs permitted in this environment. demo-game is test-only.
+  allowlist:
+    - demo-game
+
+dashboard:
+  # Relative to this YAML file, or an absolute path.
+  # The program default if omitted is ../dashboard/dist.
+  dir: dashboard/dist
+  # Enabled here for loopback development in test only. Program default: false.
+  local_admin: true
+  # Basic Auth credentials for the dashboard and admin API when local_admin is false.
+  # The username cannot contain a colon. Use HTTPS for public access.
+  admin_user: ""
+  admin_password: ""
+
+analytics:
+  # IANA time zone used for the default date range and dashboard timestamps.
+  time_zone: Asia/Manila
+  # Maximum query window in days (1–31).
+  query_max_days: 7
+
+ingest:
+  # Bearer token. Required for production or a non-loopback listener.
+  token: ""
+  # Maximum events per request (1–500).
+  max_batch: 50
+  # Maximum HTTP request body in bytes (1024–4194304).
+  max_body_bytes: 262144
+  # Maximum event properties size in bytes, checked for JSON and BSON (256–65536).
+  max_properties_bytes: 16384
