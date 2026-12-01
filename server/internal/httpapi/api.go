@@ -27,18 +27,21 @@ type Store interface {
 	Summary(context.Context, repository.Filter) (repository.Summary, error)
 	List(context.Context, repository.Filter, int, int, bool) ([]model.Event, bool, error)
 	FilterValues(context.Context, repository.Filter, string, string) ([]string, error)
+	AnalyticsEvents(context.Context, repository.Filter) ([]model.Event, error)
+	AnalyticsFirsts(context.Context, map[string][]string) ([]model.Event, error)
 }
 
 type api struct {
-	cfg         config.Config
-	store       Store
-	log         *slog.Logger
-	initialized func() bool
-	slots       chan struct{}
+	cfg            config.Config
+	store          Store
+	log            *slog.Logger
+	initialized    func() bool
+	slots          chan struct{}
+	analyticsSlots chan struct{}
 }
 
 func Router(ctx context.Context, cfg config.Config, store Store, initialized func() bool, log *slog.Logger) http.Handler {
-	a := api{cfg, store, log, initialized, make(chan struct{}, cfg.Concurrent)}
+	a := api{cfg, store, log, initialized, make(chan struct{}, cfg.Concurrent), make(chan struct{}, min(cfg.Concurrent, 2))}
 	auth := newAdminAuth(ctx, cfg)
 	r := gin.New()
 	r.UseRawPath = true
@@ -59,6 +62,7 @@ func Router(ctx context.Context, cfg config.Config, store Store, initialized fun
 		c.JSON(http.StatusOK, gin.H{"games": games, "time_zone": cfg.Zone.String(), "environment": cfg.Environment})
 	})
 	admin.GET("/summary", a.summary)
+	admin.GET("/analytics", a.analyticsReport)
 	admin.GET("/filter-values", a.filterValues)
 	admin.GET("/events", a.list)
 	admin.GET("/sessions/:id/events", a.list)
@@ -172,11 +176,8 @@ func (a api) ingest(c *gin.Context) {
 	c.JSON(http.StatusOK, receipt)
 }
 
-func (a api) query(c *gin.Context) (repository.Filter, error) {
-	f := repository.Filter{
-		Game: c.Query("game_id"), Name: c.Query("event_name"),
-		User: c.Query("anonymous_id"), Session: c.Query("session_id"),
-	}
+func (a api) gameFilter(c *gin.Context) (repository.Filter, error) {
+	f := repository.Filter{Game: c.Query("game_id")}
 	switch c.Query("all_games") {
 	case "true":
 		if f.Game != "" || c.Param("id") != "" {
@@ -191,6 +192,19 @@ func (a api) query(c *gin.Context) (repository.Filter, error) {
 		}
 	default:
 		return f, errors.New("all_games must be true when provided")
+	}
+	return f, nil
+}
+
+func (a api) query(c *gin.Context) (repository.Filter, error) {
+	f, err := a.gameFilter(c)
+	if err != nil {
+		return f, err
+	}
+	f.Name, f.User, f.Session = c.Query("event_name"), c.Query("anonymous_id"), c.Query("session_id")
+	f.Platform = c.Query("platform")
+	if f.Platform != "" && !model.ValidText(f.Platform, 32) {
+		return f, errors.New("invalid platform filter")
 	}
 	if id := c.Param("id"); id != "" {
 		f.Session = id
@@ -256,7 +270,7 @@ func ceilMillis(t time.Time) time.Time {
 func (a api) filterValues(c *gin.Context) {
 	field, search := c.Query("field"), c.Query("search")
 	switch field {
-	case "event_name", "anonymous_id", "session_id":
+	case "event_name", "anonymous_id", "session_id", "game_version", "platform":
 	default:
 		fail(c, http.StatusBadRequest, "invalid filter field")
 		return
@@ -265,7 +279,16 @@ func (a api) filterValues(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid filter search")
 		return
 	}
-	f, err := a.query(c)
+	var f repository.Filter
+	var err error
+	if c.Query("date_from") != "" || c.Query("date_to") != "" {
+		f, err = a.gameFilter(c)
+		if err == nil {
+			f.From, f.To, err = a.analyticsDates(c, time.Now())
+		}
+	} else {
+		f, err = a.query(c)
+	}
 	if err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
 		return

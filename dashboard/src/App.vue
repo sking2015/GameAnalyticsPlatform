@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { ElButton, ElDialog, ElOption, ElSelect, ElTable, ElTableColumn } from 'element-plus'
+import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { ElButton, ElDialog, ElTable, ElTableColumn } from 'element-plus'
+import Analytics, { type Trace } from './Analytics.vue'
+import FilterSelect from './FilterSelect.vue'
 
 defineProps<{ signingOut: boolean; authError: string }>()
 const emit = defineEmits<{ signOut: []; unauthorized: [] }>()
@@ -27,11 +29,13 @@ interface EventRow {
   session_id: string
   sequence: number
   game_version: string
+  platform: string
   properties: Record<string, unknown>
 }
 interface EventPage { items: EventRow[]; page: number; has_more: boolean }
 
 const settings = shallowRef<AdminConfig>()
+const view = ref<'events' | 'analytics'>('events')
 const summary = shallowRef<Summary>()
 const results = shallowRef<EventPage>()
 const details = shallowRef<EventRow>()
@@ -39,21 +43,21 @@ const dialog = ref(false)
 const busy = ref(false)
 const ready = ref<boolean>()
 const error = ref('')
-type Session = { id: string; game: string }
+type Session = { id: string; game: string; user?: string }
 const timeline = shallowRef<Session>()
-const filters = reactive({ game_id: '', event_name: '', anonymous_id: '', session_id: '', from_local: '', to_local: '' })
+const filters = reactive({ game_id: '', event_name: '', anonymous_id: '', session_id: '', platform: '', from_local: '', to_local: '' })
 const optionFields = [
   { key: 'event_name', label: '事件名' },
   { key: 'anonymous_id', label: '匿名用户' },
   { key: 'session_id', label: '会话' },
+  { key: 'platform', label: '平台' },
 ] as const
-type OptionField = typeof optionFields[number]['key']
-const options = reactive({
-  event_name: { values: [] as string[], loading: false, error: false },
-  anonymous_id: { values: [] as string[], loading: false, error: false },
-  session_id: { values: [] as string[], loading: false, error: false },
+const optionScope = computed(() => {
+  const { game_id, from_local, to_local } = filters
+  const query = new URLSearchParams({ from_local, to_local })
+  query.set(game_id ? 'game_id' : 'all_games', game_id || 'true')
+  return query.toString()
 })
-const optionRequests = new Map<OptionField, AbortController>()
 let applied = { ...filters }
 const zone = computed(() => settings.value?.time_zone ?? 'Asia/Manila')
 const dateFormat = computed(() => new Intl.DateTimeFormat('zh-CN', {
@@ -67,8 +71,8 @@ const metrics = computed(() => [
   { title: '会话数', value: summary.value?.session_count },
 ])
 
-async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, { signal })
+async function request<T>(path: string): Promise<T> {
+  const response = await fetch(path)
   if (!response.ok) {
     if (response.status === 401) {
       emit('unauthorized')
@@ -80,42 +84,8 @@ async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
   return response.json()
 }
 
-async function loadOptions(field: OptionField, search = '') {
-  optionRequests.get(field)?.abort()
-  const controller = new AbortController()
-  optionRequests.set(field, controller)
-  const state = options[field]
-  state.loading = true
-  state.error = false
-  const { game_id, from_local, to_local } = filters
-  const query = new URLSearchParams({ field, from_local, to_local, search: search.trim() })
-  query.set(game_id ? 'game_id' : 'all_games', game_id || 'true')
-  try {
-    const { values } = await request<{ values: string[] }>(`/api/v1/admin/filter-values?${query}`, controller.signal)
-    if (!controller.signal.aborted) state.values = values
-  } catch {
-    if (!controller.signal.aborted) {
-      state.values = []
-      state.error = true
-    }
-  } finally {
-    if (optionRequests.get(field) === controller) {
-      optionRequests.delete(field)
-      state.loading = false
-    }
-  }
-}
-
 watch(() => filters.game_id, () => {
   for (const { key } of optionFields) filters[key] = ''
-})
-
-watch(() => [filters.game_id, filters.from_local, filters.to_local], () => {
-  for (const { key } of optionFields) {
-    optionRequests.get(key)?.abort()
-    optionRequests.delete(key)
-    options[key] = { values: [], loading: false, error: false }
-  }
 })
 
 async function load(page = 1, apply = true, session?: Session) {
@@ -149,7 +119,8 @@ async function load(page = 1, apply = true, session?: Session) {
         query.delete('all_games')
         query.set('game_id', session.game)
         query.delete('event_name')
-        query.delete('anonymous_id')
+        if (session.user) query.set('anonymous_id', session.user)
+        else query.delete('anonymous_id')
         query.delete('session_id')
       }
       const path = session ? `sessions/${encodeURIComponent(session.id)}/events` : 'events'
@@ -177,6 +148,19 @@ function inspect(event: EventRow) {
   dialog.value = true
 }
 
+async function inspectTrace(trace: Trace) {
+  view.value = 'events'
+  filters.game_id = trace.game
+  await nextTick()
+  filters.event_name = ''
+  filters.platform = ''
+  filters.anonymous_id = trace.user
+  filters.session_id = trace.session ?? ''
+  filters.from_local = trace.from
+  filters.to_local = trace.to
+  await load(1, true, trace.session ? { id: trace.session, game: trace.game, user: trace.user } : undefined)
+}
+
 onMounted(() => { void load() })
 </script>
 
@@ -195,7 +179,13 @@ onMounted(() => { void load() })
       </div>
     </div>
   </header>
-  <main>
+  <nav class="dashboard-nav" aria-label="看板模块">
+    <button type="button" :class="{ active: view === 'events' }" @click="view = 'events'">事件查询</button>
+    <button type="button" :class="{ active: view === 'analytics' }" :disabled="!settings" @click="view = 'analytics'">运营分析</button>
+  </nav>
+  <Analytics v-if="settings && view === 'analytics'" :games="settings.games" :time-zone="zone"
+    @unauthorized="emit('unauthorized')" @trace="inspectTrace" />
+  <main v-show="view === 'events'">
     <div class="overview">
       <div>
         <h2>事件概览</h2>
@@ -217,26 +207,9 @@ onMounted(() => { void load() })
           <option value="">全部</option>
           <option v-for="game in settings?.games" :key="game">{{ game }}</option>
         </select></label>
-        <div v-for="field in optionFields" :key="field.key" class="filter-choice">
-          <label :for="field.key">{{ field.label }}</label>
-          <ElSelect
-            :id="field.key"
-            v-model="filters[field.key]"
-            filterable remote remote-show-suffix
-            :empty-values="[null, undefined]"
-            :disabled="busy || !settings"
-            placeholder="全部"
-            :aria-label="field.label"
-            :loading="options[field.key].loading"
-            loading-text="正在加载"
-            :remote-method="search => loadOptions(field.key, search)"
-            @visible-change="open => { if (open) loadOptions(field.key) }"
-          >
-            <ElOption label="全部" value="" />
-            <ElOption v-for="value in options[field.key].values" :key="value" :label="value" :value="value" />
-            <template v-if="options[field.key].error" #footer>加载失败，请检查时间范围或重试</template>
-          </ElSelect>
-        </div>
+        <FilterSelect v-for="field in optionFields" :key="field.key" :id="`event-${field.key}`" :field="field.key"
+          :label="field.label" v-model="filters[field.key]" :scope="optionScope" :disabled="busy || !settings"
+          @unauthorized="emit('unauthorized')" />
         <label class="date">起始时间（含）<input v-model="filters.from_local" type="datetime-local" step="1" required :disabled="busy"></label>
         <label class="date">结束时间（不含）<input v-model="filters.to_local" type="datetime-local" step="1" required :disabled="busy"></label>
         <div class="form-action"><ElButton native-type="submit" :disabled="busy">应用筛选</ElButton></div>
@@ -250,6 +223,7 @@ onMounted(() => { void load() })
       <ElTable :data="results?.items ?? []" row-key="_id" :empty-text="busy && !results ? '加载中…' : '暂无事件'">
         <ElTableColumn label="时间" min-width="173"><template #default="{ row }">{{ format(row.timestamp) }}</template></ElTableColumn>
         <ElTableColumn prop="game_id" label="游戏" min-width="125" show-overflow-tooltip />
+        <ElTableColumn prop="platform" label="平台" min-width="100" show-overflow-tooltip />
         <ElTableColumn prop="event_name" label="事件" min-width="155" show-overflow-tooltip />
         <ElTableColumn prop="anonymous_id" label="匿名用户" min-width="111" show-overflow-tooltip />
         <ElTableColumn label="会话" min-width="119">

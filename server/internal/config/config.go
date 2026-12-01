@@ -22,6 +22,7 @@ type Config struct {
 	BatchMax, BodyMax, PropertiesMax, Concurrent        int
 	TTLSeconds                                          int32
 	Timeout, MaxRange, SessionTTL                       time.Duration
+	StartupWindow                                       time.Duration
 	Zone                                                *time.Location
 }
 
@@ -90,6 +91,7 @@ func (s settings) validate(dashboardBase string) (Config, error) {
 		{"mongodb.ttl_days", s.MongoDB.TTLDays, 1, 3650},
 		{"server.timeout_seconds", s.Server.TimeoutSeconds, 1, 30},
 		{"analytics.query_max_days", s.Analytics.QueryMaxDays, 1, 31},
+		{"analytics.startup_observation_seconds", s.Analytics.StartupWindowSeconds, 1, 600},
 		{"dashboard.session_ttl_seconds", s.Dashboard.SessionTTLSeconds, 1, 30 * 86400},
 	} {
 		if limit.value < limit.min || limit.value > limit.max {
@@ -120,6 +122,7 @@ func (s settings) validate(dashboardBase string) (Config, error) {
 		Concurrent: int(s.Server.Concurrency), TTLSeconds: int32(s.MongoDB.TTLDays * 86400),
 		Timeout:  time.Duration(s.Server.TimeoutSeconds) * time.Second,
 		MaxRange: time.Duration(s.Analytics.QueryMaxDays) * 24 * time.Hour, Zone: zone,
-		SessionTTL: time.Duration(s.Dashboard.SessionTTLSeconds) * time.Second,
+		SessionTTL:    time.Duration(s.Dashboard.SessionTTLSeconds) * time.Second,
+		StartupWindow: time.Duration(s.Analytics.StartupWindowSeconds) * time.Second,
 	}, nil
 }

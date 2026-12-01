@@ -35,8 +35,9 @@ type settings struct {
 		SessionTTLSeconds integer `yaml:"session_ttl_seconds"`
 	} `yaml:"dashboard"`
 	Analytics struct {
-		TimeZone     string  `yaml:"time_zone"`
-		QueryMaxDays integer `yaml:"query_max_days"`
+		TimeZone             string  `yaml:"time_zone"`
+		QueryMaxDays         integer `yaml:"query_max_days"`
+		StartupWindowSeconds integer `yaml:"startup_observation_seconds"`
 	} `yaml:"analytics"`
 	Ingest struct {
 		Token              string  `yaml:"token"`
@@ -75,6 +76,7 @@ func defaults() settings {
 	s.Dashboard.SessionTTLSeconds = 86400
 	s.Analytics.TimeZone = "Asia/Manila"
 	s.Analytics.QueryMaxDays = 7
+	s.Analytics.StartupWindowSeconds = 60
 	s.Ingest.MaxBatch = 50
 	s.Ingest.MaxBodyBytes = 256 << 10
 	s.Ingest.MaxPropertiesBytes = 16 << 10
@@ -165,6 +167,7 @@ func (s *settings) applyEnv() error {
 		{"ANALYTICS_TIMEOUT_SECONDS", &s.Server.TimeoutSeconds},
 		{"ANALYTICS_TTL_DAYS", &s.MongoDB.TTLDays},
 		{"ANALYTICS_QUERY_MAX_DAYS", &s.Analytics.QueryMaxDays},
+		{"ANALYTICS_STARTUP_OBSERVATION_SECONDS", &s.Analytics.StartupWindowSeconds},
 		{"ANALYTICS_MAX_BATCH", &s.Ingest.MaxBatch},
 		{"ANALYTICS_MAX_BODY_BYTES", &s.Ingest.MaxBodyBytes},
 		{"ANALYTICS_MAX_PROPERTIES_BYTES", &s.Ingest.MaxPropertiesBytes},

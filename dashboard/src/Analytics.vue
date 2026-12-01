@@ -1,0 +1,131 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { ElButton } from 'element-plus'
+import FilterSelect from './FilterSelect.vue'
+
+interface Rate { n: number; d: number; value: number | null }
+type Cell = string | number | Rate | null
+interface ReportTable { id: string; title: string; columns: string[]; rows: Cell[][]; trace?: boolean }
+interface Section { id: string; title: string; tables: ReportTable[] }
+interface Report { from: string; to: string; time_zone: string; sections: Section[] }
+export interface Trace { game: string; user: string; session?: string; from: string; to: string }
+
+const props = defineProps<{ games: string[]; timeZone: string }>()
+const emit = defineEmits<{ unauthorized: []; trace: [trace: Trace] }>()
+const filters = reactive({ date_from: '', date_to: '', game_id: props.games[0] ?? '', game_version: '', platform: '' })
+const optionScope = computed(() => {
+  const { game_id, date_from, date_to } = filters
+  const query = new URLSearchParams({ date_from, date_to })
+  query.set(game_id ? 'game_id' : 'all_games', game_id || 'true')
+  return query.toString()
+})
+watch(() => filters.game_id, () => {
+  filters.game_version = ''
+  filters.platform = ''
+})
+const report = shallowRef<Report>()
+const selected = ref('overview')
+const busy = ref(false)
+const error = ref('')
+const section = computed(() => report.value?.sections.find(item => item.id === selected.value))
+const numeric = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
+const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 })
+
+function display(cell: Cell) {
+  if (cell === null) return '暂无数据'
+  if (typeof cell === 'number') return numeric.format(cell)
+  if (typeof cell === 'string') return cell
+  if (cell.value === null) return `N/A (${cell.n}/${cell.d})`
+  return `${percent.format(cell.value)} (${cell.n}/${cell.d})`
+}
+
+async function load() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(filters)) {
+      if (value.trim()) query.set(key, value.trim())
+    }
+    if (!filters.game_id) query.set('all_games', 'true')
+    const response = await fetch(`/api/v1/admin/analytics?${query}`)
+    if (response.status === 401) { emit('unauthorized'); return }
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}))
+      throw new Error(detail.error ?? `查询失败 (HTTP ${response.status})`)
+    }
+    const current: Report = await response.json()
+    report.value = current
+    if (!filters.date_from && !filters.date_to) {
+      filters.date_from = current.from.slice(0, 10)
+      filters.date_to = new Date(Date.parse(current.to.slice(0, 10) + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10)
+    }
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '查询失败'
+  } finally {
+    busy.value = false
+  }
+}
+
+function inspect(row: Cell[], bySession: boolean) {
+  if (!report.value) return
+  emit('trace', {
+    game: String(row[1]), user: String(row[2]), session: bySession ? String(row[3]) : undefined,
+    from: report.value.from.slice(0, 19), to: report.value.to.slice(0, 19),
+  })
+}
+
+onMounted(() => { void load() })
+</script>
+
+<template>
+  <main class="analytics">
+    <div class="overview">
+      <div>
+        <h2>运营分析</h2>
+        <p>统计时区 {{ report?.time_zone ?? timeZone }}</p>
+      </div>
+    </div>
+    <form class="panel filters analytics-filters" @submit.prevent="load()">
+      <label class="date">起始日期<input v-model="filters.date_from" type="date" :disabled="busy"></label>
+      <label class="date">结束日期（含）<input v-model="filters.date_to" type="date" :disabled="busy"></label>
+      <label>游戏<select v-model="filters.game_id" :disabled="busy">
+        <option value="">全部</option>
+        <option v-for="game in games" :key="game">{{ game }}</option>
+      </select></label>
+      <FilterSelect id="analysis-version" field="game_version" label="游戏版本" v-model="filters.game_version"
+        :scope="optionScope" :disabled="busy" @unauthorized="emit('unauthorized')" />
+      <FilterSelect id="analysis-platform" field="platform" label="游戏平台" v-model="filters.platform"
+        :scope="optionScope" :disabled="busy" @unauthorized="emit('unauthorized')" />
+      <div class="form-action"><ElButton type="primary" native-type="submit" :loading="busy">查询</ElButton></div>
+    </form>
+    <p v-if="error" class="error" role="alert">{{ error }}<span v-if="report">。当前显示上次查询结果。</span></p>
+    <nav v-if="report" class="analytics-tabs" aria-label="分析模块">
+      <button v-for="item in report.sections" :key="item.id" :aria-pressed="selected === item.id"
+        :class="{ active: selected === item.id }" type="button" @click="selected = item.id">{{ item.title }}</button>
+    </nav>
+    <p v-if="selected === 'startup' && report" class="analytics-note">此处统计客户端可观测启动，平台在客户端代码运行前的失败未被采集。</p>
+    <p v-if="selected === 'ads' && report" class="analytics-note">展示指标使用 SDK 调用结果。平台有效展示、广告收入和 eCPM 未导入。</p>
+    <template v-if="section">
+      <section v-for="item in section.tables" :key="item.id" class="panel analytics-table">
+        <div class="panel-heading"><h2>{{ item.title }}</h2></div>
+        <div class="report-scroll">
+          <table>
+            <thead><tr><th v-for="column in item.columns" :key="column" scope="col">{{ column }}</th><th v-if="item.trace" scope="col">追踪</th></tr></thead>
+            <tbody>
+              <tr v-for="(row, rowIndex) in item.rows" :key="rowIndex">
+                <td v-for="(cell, index) in row" :key="index">{{ display(cell) }}</td>
+                <td v-if="item.trace">
+                  <button type="button" class="link" @click="inspect(row, false)">用户</button>
+                  <button type="button" class="link" @click="inspect(row, true)">会话</button>
+                </td>
+              </tr>
+              <tr v-if="item.rows.length === 0"><td :colspan="item.columns.length + Number(!!item.trace)" class="report-empty">暂无数据</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </template>
+  </main>
+</template>

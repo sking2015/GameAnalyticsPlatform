@@ -87,6 +87,7 @@ func (s *Store) Initialize(ctx context.Context) error {
 		{Keys: fields("game_id", "-timestamp", "-_id"), Options: options.Index().SetName("game_time")},
 		{Keys: fields("game_id", "session_id", "sequence"), Options: options.Index().SetName("game_session")},
 		{Keys: fields("game_id", "event_name", "-timestamp"), Options: options.Index().SetName("game_event_time")},
+		{Keys: fields("game_id", "anonymous_id", "event_name", "timestamp"), Options: options.Index().SetName("analytics_user_activity")},
 	})
 	if err != nil {
 		return fmt.Errorf("events indexes: %w", err)
@@ -134,6 +135,7 @@ func (s *Store) Insert(ctx context.Context, events []model.Event) (Receipt, erro
 
 type Filter struct {
 	Game, Name, User, Session string
+	Platform                  string
 	Games                     []string
 	From, To                  time.Time
 }
@@ -143,7 +145,7 @@ func (f Filter) match() bson.M {
 	if len(f.Games) > 0 {
 		query["game_id"] = bson.M{"$in": f.Games}
 	}
-	for key, value := range map[string]string{"event_name": f.Name, "anonymous_id": f.User, "session_id": f.Session} {
+	for key, value := range map[string]string{"event_name": f.Name, "anonymous_id": f.User, "session_id": f.Session, "platform": f.Platform} {
 		if value != "" {
 			query[key] = value
 		}
@@ -159,7 +161,7 @@ type Summary struct {
 }
 
 func (s *Store) FilterValues(ctx context.Context, f Filter, field, search string) ([]string, error) {
-	f.Name, f.User, f.Session = "", "", ""
+	f.Name, f.User, f.Session, f.Platform = "", "", "", ""
 	match := f.match()
 	if search != "" {
 		match[field] = bson.Regex{Pattern: regexp.QuoteMeta(search), Options: "i"}

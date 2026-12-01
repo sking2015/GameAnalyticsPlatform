@@ -70,6 +70,20 @@ node tools/simulator/simulate.mjs --mode extra --at $anchor
 
 模拟器可用 `--mode all` 连续执行三步，`--at` 指定事件起始时间，`--url` 和 `--game` 指定目标和游戏。默认模拟时间从当前时刻开始，持续 23 秒。数据跨统计日时，在看板输入覆盖该批次的起止时间。设置了上报令牌时，模拟器从 `ANALYTICS_INGEST_TOKEN` 读取。模拟器固定发送 `test` 环境。
 
+## M2 运营分析
+
+登录后选择「运营分析」。七个模块共用日期、游戏、版本和平台筛选。留存按设置中的统计时区和自然日计算，D1、D3、D7 未成熟时显示「暂无数据」。可从异常记录打开对应的用户事件列表或会话时间线。
+
+```powershell
+node tools/simulator/m2.mjs --mode fixed --date 2026-11-19
+node tools/simulator/m2.mjs --mode random --date 2026-11-21 --users 500 --seed 31
+node tools/simulator/m2.mjs --mode random --date 2026-11-21 --users 100 --version 1.1.0 --device Pixel-8 --online offline --platform tiktok
+```
+
+模拟器通过真实上报接口写入数据，固定使用 `test` 环境。建议在独立测试库或测试游戏中运行。固定模式默认复用设计中的 10 位玩家与 2026-11-28 日期，可用 `--date` 改成较早的日期以验证成熟的 D7。相同参数重跑时沿用事件 ID，可用 `--delivery initial` 和 `--delivery late` 分开验证迟到补报。随机模式支持 `--seed` 重现样本。命令会跳过未来时间的事件并显示数量。使用 `--zone` 与看板的统计时区对齐。
+
+事件契约、指标口径及实际验收记录见 [事件字典](EVENT_DICTIONARY.md)、[指标定义](METRICS_DEFINITION.md)和 [M2 验收报告](M2_ACCEPTANCE_REPORT.md)。
+
 ## 配置
 
 完整参数及取值范围见 [config.example.yaml](config.example.yaml)。配置优先级从低到高为程序默认值、YAML、非空的 `ANALYTICS_*` 环境变量。默认从进程工作目录读取 `config.yaml`，文件缺失时可继续用默认值和环境变量启动。通过 `-config` 指定的文件必须存在。未知字段、非法值或不允许的配置组合会导致服务退出并输出诊断。
@@ -94,6 +108,7 @@ node tools/simulator/simulate.mjs --mode extra --at $anchor
 | `dashboard.session_ttl_seconds` | `ANALYTICS_SESSION_TTL_SECONDS` | 86400（24 小时，固定有效期） |
 | `analytics.time_zone` | `ANALYTICS_TIME_ZONE` | `Asia/Manila` |
 | `analytics.query_max_days` | `ANALYTICS_QUERY_MAX_DAYS` | 7 |
+| `analytics.startup_observation_seconds` | `ANALYTICS_STARTUP_OBSERVATION_SECONDS` | 60 |
 | `ingest.token` | `ANALYTICS_INGEST_TOKEN` | 空 |
 | `ingest.max_batch` | `ANALYTICS_MAX_BATCH` | 50 |
 | `ingest.max_body_bytes` | `ANALYTICS_MAX_BODY_BYTES` | 262144 |
@@ -155,9 +170,9 @@ Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8080/api/v1/events/batch' 
 
 成功响应为 `{"accepted":1,"duplicates":0}`。同一游戏内相同 `event_id` 计为重复成功。协议字段全部必填，版本为 1，属性必须为对象（允许 `{}`），时间必须为 RFC3339，范围从 2000-01-01 UTC 至服务当前时间后 5 分钟。格式错误、环境错误或条数超限返回 400，整批写入前完成验证。请求体过大返回 413，过载返回 429，数据库失败或写入结果不确定返回 503。收到 429 或 503 时使用相同的事件 ID 重试整批。
 
-查询必须提供 `game_id`，可选 `event_name`、`anonymous_id`、`session_id`。传入 `from` 和 `to` 时必须成对提供 RFC3339 时间，也可用 `from_local` 和 `to_local` 提供统计时区的本地日期时间（如 `2026-12-01T15:30`）。查询范围为 `[from, to)`，省略时默认统计时区的当日。事件列表按事件时间降序，会话时间线按 `sequence` 升序。分页参数为 `page`（1–10000）和 `page_size`（1–100，默认 50），响应的 `has_more` 表示能否继续翻页。
+查询必须提供 `game_id`，可选 `event_name`、`anonymous_id`、`session_id`、`platform`。传入 `from` 和 `to` 时必须成对提供 RFC3339 时间，也可用 `from_local` 和 `to_local` 提供统计时区的本地日期时间（如 `2026-12-01T15:30`）。查询范围为 `[from, to)`，省略时默认统计时区的当日。事件列表按事件时间降序，会话时间线按 `sequence` 升序。分页参数为 `page`（1–10000）和 `page_size`（1–100，默认 50），响应的 `has_more` 表示能否继续翻页。
 
-看板的下拉选项由 `GET /api/v1/admin/filter-values` 返回。传入游戏、时间范围和 `field`（`event_name`、`anonymous_id` 或 `session_id`），可用 `search` 按内容查找，单次最多返回 100 个不同值。选择游戏「全部」时，事件、汇总和下拉选项接口使用 `all_games=true` 代替 `game_id`，查询当前环境所有获准的游戏。汇总按游戏分别去重匿名用户和会话。会话时间线仍要求 `game_id`。
+看板的下拉选项由 `GET /api/v1/admin/filter-values` 返回。传入游戏、时间范围和 `field`（`event_name`、`anonymous_id`、`session_id`、`platform` 或 `game_version`），可用 `search` 按内容查找，单次最多返回 100 个不同值。运营分析下拉框使用统计时区的 `date_from` 和 `date_to`，两个日期均包含。选择游戏「全部」时，事件、汇总和下拉选项接口使用 `all_games=true` 代替 `game_id`，查询当前环境所有获准的游戏。汇总按游戏分别去重匿名用户和会话。会话时间线仍要求 `game_id`。
 
 ## 测试
 
@@ -174,6 +189,7 @@ $env:M1_ANALYTICS = (Resolve-Path .local/analytics.exe).Path
 # 可选。有此项时执行真实浏览器断言并保存 PNG。
 $env:M1_BROWSER = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 node --test tools/simulator/m1.integration.test.mjs
+node --test tools/simulator/m2.integration.test.mjs
 ```
 
 先构建前端，再运行集成测试。脚本生成独立的 YAML 测试配置，通过默认文件和 `-config` 分别启动服务。脚本只启动新的回环监听进程，使用独立数据目录和测试库，并在结束时关闭自己启动的进程。每次运行的日志和截图保存在 `.local/m1-test-*`。实际验收结果见 [M1_ACCEPTANCE_REPORT.md](M1_ACCEPTANCE_REPORT.md)。

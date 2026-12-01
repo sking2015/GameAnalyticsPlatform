@@ -38,6 +38,8 @@ analytics:
   time_zone: Asia/Manila
   # Maximum query window in days (1–31).
   query_max_days: 7
+  # Observation window for a boot and its stages, in seconds (1–600).
+  startup_observation_seconds: 60
 
 ingest:
   # Bearer token. Required for production or a non-loopback listener.

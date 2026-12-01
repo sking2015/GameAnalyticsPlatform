@@ -13,10 +13,10 @@ async function poll(check, failure) {
   throw new Error(failure)
 }
 
-export async function captureDashboard({ base, credentials, run, port, counts, range }) {
+async function withBrowser({ base, credentials, run, port }, profile, check) {
   const browser = spawn(process.env.M1_BROWSER, [
     '--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(run, 'chrome-' + counts[0])}`, 'about:blank',
+    `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(run, 'chrome-' + profile)}`, 'about:blank',
   ], { windowsHide: true, stdio: 'ignore' })
   let browserError
   browser.on('error', error => { browserError = error })
@@ -76,6 +76,20 @@ export async function captureDashboard({ base, credentials, run, port, counts, r
       document.querySelector(".login-panel button").click();
     })()`)
     await poll(() => evaluate('!!document.querySelector(".indicator.up") && !document.querySelector(".overview .is-loading")'), 'dashboard failed to load')
+    await check({ evaluate, rpc })
+  } finally {
+    socket?.close()
+    if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
+      const closed = once(browser, 'close')
+      browser.kill()
+      await closed
+    }
+  }
+}
+
+export async function captureDashboard(options) {
+  const { counts, range, run } = options
+  await withBrowser(options, counts[0], async ({ evaluate, rpc }) => {
     await evaluate('window.__beforeReload = true')
     await rpc('Page.reload')
     await poll(() => evaluate('!window.__beforeReload && location.pathname === "/" && !!document.querySelector(".indicator.up") && !document.querySelector(".overview .is-loading")'), 'browser session did not survive reload')
@@ -97,6 +111,8 @@ export async function captureDashboard({ base, credentials, run, port, counts, r
     }
     assert.deepEqual(await cards(), counts)
     assert.equal(await evaluate('document.querySelectorAll(".el-table__body tbody tr").length'), counts[0])
+    assert.ok(await evaluate(`[...document.querySelectorAll('.el-table__header th')].some(cell => cell.textContent.trim() === '平台')
+      && [...document.querySelectorAll('.el-table__body tbody tr')].every(row => row.cells[2].textContent.trim() === 'tiktok')`))
     const screenshot = await rpc('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
     await writeFile(path.join(run, `dashboard-${counts[0]}.png`), Buffer.from(screenshot.data, 'base64'))
     assert.deepEqual(await evaluate(`(() => {
@@ -116,9 +132,9 @@ export async function captureDashboard({ base, credentials, run, port, counts, r
     assert.match(await evaluate('document.querySelector(".el-dialog pre").textContent'), /^\{/)
     await evaluate('document.querySelector(".el-dialog__headerbtn").click()')
     await poll(() => evaluate('!document.querySelector(".el-overlay")?.getClientRects().length'), 'property dialog failed to close')
-    await evaluate('document.querySelector(".el-table__body tbody tr td:nth-child(5) button").click()')
+    await evaluate('document.querySelector(".el-table__body tbody tr td:nth-child(6) button").click()')
     await poll(() => evaluate('document.querySelector(".events h2").textContent === "会话时间线"'), 'session timeline failed to render')
-    const sequence = await evaluate('[...document.querySelectorAll(".el-table__body tbody tr td:nth-child(6)")].map(node => Number(node.textContent))')
+    const sequence = await evaluate('[...document.querySelectorAll(".el-table__body tbody tr td:nth-child(7)")].map(node => Number(node.textContent))')
     assert.deepEqual(sequence, counts[0] === 10 ? [1, 2, 3] : [1, 2, 3, 4])
     const option = value => `[...document.querySelectorAll('[role="option"]')].find(
         node => node.getClientRects().length && node.textContent.trim() === ${JSON.stringify(value)})`
@@ -143,17 +159,17 @@ export async function captureDashboard({ base, credentials, run, port, counts, r
         throw new Error(`Dropdown ${index} failed to open with an All option: ${JSON.stringify(details)}`)
       }
     }
-    for (const [index, value] of [[1, 'player-002'], [2, 'session-003'], [0, 'app_boot']]) {
+    for (const [index, value] of [[1, 'player-002'], [2, 'session-003'], [3, 'tiktok'], [0, 'app_boot']]) {
       await clickArrow(index)
       const matching = option(value)
       await poll(() => evaluate(`!!(${matching})`), `dropdown option ${value} did not load`)
-      if (index === 0) await evaluate(`(${matching}).click()`)
+      if (index === 0 || index === 3) await evaluate(`(${matching}).click()`)
       else await evaluate('document.querySelector(".panel-heading").click()')
     }
     await evaluate('document.querySelector(".filters button").click()')
     await poll(async () => (await cards())[0] === 3, 'event filter failed to update the dashboard')
     assert.deepEqual(await cards(), [3, 2, 3])
-    const names = await evaluate('[...document.querySelectorAll(".el-table__body tbody tr td:nth-child(3)")].map(node => node.textContent)')
+    const names = await evaluate('[...document.querySelectorAll(".el-table__body tbody tr td:nth-child(4)")].map(node => node.textContent)')
     assert.deepEqual(names, ['app_boot', 'app_boot', 'app_boot'])
     await setRange(local(range.get('from')), local(new Date(Date.parse(range.get('from')) + 6000).toISOString()))
     await poll(async () => (await cards())[0] === 1, 'datetime selection failed to narrow the dashboard')
@@ -163,12 +179,55 @@ export async function captureDashboard({ base, credentials, run, port, counts, r
     await poll(async () => (await cards())[0] === 4, 'clearing the filter failed to restore all matching events')
     await evaluate('document.querySelector(".status button").click()')
     await poll(() => evaluate('location.pathname === "/login" && !!document.querySelector(".login-panel")'), 'logout did not return to login')
-  } finally {
-    socket?.close()
-    if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
-      const closed = once(browser, 'close')
-      browser.kill()
-      await closed
+  })
+}
+
+export async function captureAnalytics(options) {
+  const { date, game, run } = options
+  await withBrowser(options, 'm2', async ({ evaluate, rpc }) => {
+    await evaluate('document.querySelector(".dashboard-nav button:nth-child(2)").click()')
+    await poll(() => evaluate('!!document.querySelector(".analytics-tabs")'), 'analytics did not load')
+    await evaluate(`(() => {
+      for (const input of document.querySelectorAll('.analytics input[type="date"]')) {
+        input.value = ${JSON.stringify(date)};
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      const game = document.querySelector('.analytics select');
+      game.value = ${JSON.stringify(game)};
+      game.dispatchEvent(new Event("change", { bubbles: true }));
+      document.querySelector(".analytics-filters button").click();
+    })()`)
+    const eventCount = () => evaluate(`(() => {
+      const row = [...document.querySelectorAll('.analytics tbody tr')].find(row => row.cells[0]?.textContent === '事件数量');
+      return Number(row?.cells[1].textContent.replaceAll(',', '') ?? 0);
+    })()`)
+    await poll(async () => (await eventCount()) > 0, 'random analytics data did not render')
+    const unfiltered = await eventCount()
+    for (const [index, value] of [[0, '1.0.0'], [1, 'tiktok']]) {
+      await evaluate(`document.querySelectorAll('.analytics .el-select__caret')[${index}].click()`)
+      const options = '[...document.querySelectorAll(\'[role="option"]\')].filter(node => node.getClientRects().length)'
+      await poll(() => evaluate(`(${options}).some(node => node.textContent.trim() === '全部')
+        && (${options}).some(node => node.textContent.trim() === ${JSON.stringify(value)})`), 'analytics dropdown did not show report-scoped options')
+      await evaluate(`(${options}).find(node => node.textContent.trim() === ${JSON.stringify(value)}).click()`)
     }
-  }
+    await evaluate('document.querySelector(".analytics-filters button").click()')
+    await poll(async () => {
+      const count = await eventCount()
+      return count > 0 && count < unfiltered
+    }, 'the version and platform selections did not narrow the report')
+    assert.equal(await evaluate('document.querySelector(".analytics .error")?.textContent ?? ""'), '')
+    const names = ['数据总览', '启动分析', '新用户转化漏斗', '关卡分析', '异常分析', '广告分析', '用户留存']
+    const ids = ['overview', 'startup', 'funnel', 'levels', 'exceptions', 'ads', 'retention']
+    for (let i = 0; i < names.length; i++) {
+      await evaluate(`document.querySelectorAll(".analytics-tabs button")[${i}].click()`)
+      await poll(() => evaluate(`document.querySelector(".analytics-tabs .active")?.textContent === ${JSON.stringify(names[i])}
+        && !!document.querySelector(".analytics tbody tr:not(:has(.report-empty))")`), `${names[i]} did not render`)
+      const screenshot = await rpc('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+      await writeFile(path.join(run, `m2-${ids[i]}.png`), Buffer.from(screenshot.data, 'base64'))
+    }
+    await evaluate('document.querySelectorAll(".analytics-tabs button")[4].click()')
+    await poll(() => evaluate('!!document.querySelector(".analytics-table .link")'), 'anomaly trace did not render')
+    await evaluate('document.querySelectorAll(".analytics-table .link")[1].click()')
+    await poll(() => evaluate('document.querySelector(".events h2").textContent === "会话时间线"'), 'analytics session trace did not open')
+  })
 }
