@@ -71,7 +71,7 @@ func run(log *slog.Logger, configPath string) error {
 	}()
 	gin.SetMode(gin.ReleaseMode)
 	server := &http.Server{
-		Addr: cfg.Addr, Handler: httpapi.Router(cfg, store, initialized.Load, log),
+		Addr: cfg.Addr, Handler: httpapi.Router(ctx, cfg, store, initialized.Load, log),
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second,
 		WriteTimeout: 6*time.Second + cfg.Timeout, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
 	}

@@ -37,15 +37,19 @@ type api struct {
 	slots       chan struct{}
 }
 
-func Router(cfg config.Config, store Store, initialized func() bool, log *slog.Logger) http.Handler {
+func Router(ctx context.Context, cfg config.Config, store Store, initialized func() bool, log *slog.Logger) http.Handler {
 	a := api{cfg, store, log, initialized, make(chan struct{}, cfg.Concurrent)}
+	auth := newAdminAuth(ctx, cfg)
 	r := gin.New()
 	r.UseRawPath = true
-	r.Use(gin.Recovery())
+	r.Use(gin.Recovery(), auth.requireHTTPS)
 	r.GET("/health/live", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "live"}) })
 	r.GET("/health/ready", a.ready)
 	r.POST("/api/v1/events/batch", a.limit, a.ingest)
-	admin := r.Group("/api/v1/admin", a.adminAuth, a.limit)
+	r.POST("/api/v1/admin/auth/login", sameOrigin, auth.login)
+	admin := r.Group("/api/v1/admin", auth.requireSession, sameOrigin, a.limit)
+	admin.GET("/auth/status", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"username": cfg.AdminUser}) })
+	admin.POST("/auth/logout", auth.logout)
 	admin.GET("/config", func(c *gin.Context) {
 		games := make([]string, 0, len(cfg.Games))
 		for game := range cfg.Games {
@@ -58,8 +62,13 @@ func Router(cfg config.Config, store Store, initialized func() bool, log *slog.L
 	admin.GET("/filter-values", a.filterValues)
 	admin.GET("/events", a.list)
 	admin.GET("/sessions/:id/events", a.list)
-	r.GET("/", a.adminAuth, func(c *gin.Context) { c.File(filepath.Join(cfg.DashboardDir, "index.html")) })
-	r.Group("", a.adminAuth).Static("/assets", filepath.Join(cfg.DashboardDir, "assets"))
+	page := func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.File(filepath.Join(cfg.DashboardDir, "index.html"))
+	}
+	r.GET("/", page)
+	r.GET("/login", page)
+	r.Static("/assets", filepath.Join(cfg.DashboardDir, "assets"))
 	return r
 }
 
@@ -70,19 +79,6 @@ func fail(c *gin.Context, status int, message string) {
 func same(a, b string) int {
 	x, y := sha256.Sum256([]byte(a)), sha256.Sum256([]byte(b))
 	return subtle.ConstantTimeCompare(x[:], y[:])
-}
-
-func (a api) adminAuth(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	if !a.cfg.LocalAdmin {
-		user, pass, ok := c.Request.BasicAuth()
-		if !ok || same(user, a.cfg.AdminUser)&same(pass, a.cfg.AdminPassword) != 1 {
-			c.Header("WWW-Authenticate", `Basic realm="Game Analytics", charset="UTF-8"`)
-			fail(c, http.StatusUnauthorized, "admin authentication required")
-			return
-		}
-	}
-	c.Next()
 }
 
 func (a api) limit(c *gin.Context) {

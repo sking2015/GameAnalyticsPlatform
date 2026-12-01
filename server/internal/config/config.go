@@ -5,19 +5,23 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	_ "time/tzdata"
+
+	"golang.org/x/crypto/bcrypt"
 )
+
+var bcryptHash = regexp.MustCompile(`^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$`)
 
 type Config struct {
 	Addr, MongoURI, Database, Environment, DashboardDir string
-	AdminUser, AdminPassword, IngestToken               string
-	LocalAdmin                                          bool
+	AdminUser, AdminPasswordHash, IngestToken           string
 	Games                                               map[string]bool
 	BatchMax, BodyMax, PropertiesMax, Concurrent        int
 	TTLSeconds                                          int32
-	Timeout, MaxRange                                   time.Duration
+	Timeout, MaxRange, SessionTTL                       time.Duration
 	Zone                                                *time.Location
 }
 
@@ -45,11 +49,16 @@ func (s settings) validate(dashboardBase string) (Config, error) {
 	}
 	ip := net.ParseIP(host)
 	loopback := ip != nil && ip.IsLoopback()
-	if s.Dashboard.LocalAdmin && (production || !loopback) {
-		return Config{}, errors.New("dashboard.local_admin requires server.environment=test and a loopback server.addr")
+	if production && !loopback {
+		return Config{}, errors.New("production server.addr must use a loopback IP behind the HTTPS reverse proxy")
 	}
-	if !s.Dashboard.LocalAdmin && (s.Dashboard.AdminUser == "" || s.Dashboard.AdminPassword == "" || strings.Contains(s.Dashboard.AdminUser, ":")) {
-		return Config{}, errors.New("set valid dashboard.admin_user and dashboard.admin_password or explicitly enable test-only dashboard.local_admin")
+	if s.Dashboard.AdminUser == "" || len(s.Dashboard.AdminUser) > 128 || strings.TrimSpace(s.Dashboard.AdminUser) != s.Dashboard.AdminUser {
+		return Config{}, errors.New("dashboard.admin_user must contain 1 to 128 bytes without surrounding whitespace")
+	}
+	hash := s.Dashboard.AdminPasswordHash
+	cost, err := bcrypt.Cost([]byte(hash))
+	if err != nil || !bcryptHash.MatchString(hash) || cost < 10 || cost > 14 {
+		return Config{}, errors.New("dashboard.admin_password_hash must be a bcrypt hash with cost 10 to 14; use the bcrypt tool")
 	}
 	if (production || !loopback) && s.Ingest.Token == "" {
 		return Config{}, errors.New("ingest.token is required for production or non-loopback listeners")
@@ -81,6 +90,7 @@ func (s settings) validate(dashboardBase string) (Config, error) {
 		{"mongodb.ttl_days", s.MongoDB.TTLDays, 1, 3650},
 		{"server.timeout_seconds", s.Server.TimeoutSeconds, 1, 30},
 		{"analytics.query_max_days", s.Analytics.QueryMaxDays, 1, 31},
+		{"dashboard.session_ttl_seconds", s.Dashboard.SessionTTLSeconds, 1, 30 * 86400},
 	} {
 		if limit.value < limit.min || limit.value > limit.max {
 			return Config{}, fmt.Errorf("%s must be between %d and %d", limit.key, limit.min, limit.max)
@@ -104,11 +114,12 @@ func (s settings) validate(dashboardBase string) (Config, error) {
 	return Config{
 		Addr: s.Server.Addr, MongoURI: s.MongoDB.URI, Database: s.MongoDB.Database,
 		Environment: s.Server.Environment, DashboardDir: filepath.Clean(dir),
-		AdminUser: s.Dashboard.AdminUser, AdminPassword: s.Dashboard.AdminPassword,
-		IngestToken: s.Ingest.Token, LocalAdmin: s.Dashboard.LocalAdmin, Games: games,
+		AdminUser: s.Dashboard.AdminUser, AdminPasswordHash: hash,
+		IngestToken: s.Ingest.Token, Games: games,
 		BatchMax: int(s.Ingest.MaxBatch), BodyMax: int(s.Ingest.MaxBodyBytes), PropertiesMax: int(s.Ingest.MaxPropertiesBytes),
 		Concurrent: int(s.Server.Concurrency), TTLSeconds: int32(s.MongoDB.TTLDays * 86400),
 		Timeout:  time.Duration(s.Server.TimeoutSeconds) * time.Second,
 		MaxRange: time.Duration(s.Analytics.QueryMaxDays) * 24 * time.Hour, Zone: zone,
+		SessionTTL: time.Duration(s.Dashboard.SessionTTLSeconds) * time.Second,
 	}, nil
 }

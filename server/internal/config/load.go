@@ -29,10 +29,10 @@ type settings struct {
 		Allowlist []string `yaml:"allowlist"`
 	} `yaml:"games"`
 	Dashboard struct {
-		Dir           string `yaml:"dir"`
-		LocalAdmin    bool   `yaml:"local_admin"`
-		AdminUser     string `yaml:"admin_user"`
-		AdminPassword string `yaml:"admin_password"`
+		Dir               string  `yaml:"dir"`
+		AdminUser         string  `yaml:"admin_user"`
+		AdminPasswordHash string  `yaml:"admin_password_hash"`
+		SessionTTLSeconds integer `yaml:"session_ttl_seconds"`
 	} `yaml:"dashboard"`
 	Analytics struct {
 		TimeZone     string  `yaml:"time_zone"`
@@ -72,6 +72,7 @@ func defaults() settings {
 	s.MongoDB.TTLDays = 30
 	s.Games.Allowlist = []string{"demo-game"}
 	s.Dashboard.Dir = "../dashboard/dist"
+	s.Dashboard.SessionTTLSeconds = 86400
 	s.Analytics.TimeZone = "Asia/Manila"
 	s.Analytics.QueryMaxDays = 7
 	s.Ingest.MaxBatch = 50
@@ -148,7 +149,7 @@ func (s *settings) applyEnv() error {
 		{"ANALYTICS_MONGO_URI", &s.MongoDB.URI},
 		{"ANALYTICS_DB", &s.MongoDB.Database},
 		{"ANALYTICS_ADMIN_USER", &s.Dashboard.AdminUser},
-		{"ANALYTICS_ADMIN_PASSWORD", &s.Dashboard.AdminPassword},
+		{"ANALYTICS_ADMIN_PASSWORD_HASH", &s.Dashboard.AdminPasswordHash},
 		{"ANALYTICS_TIME_ZONE", &s.Analytics.TimeZone},
 		{"ANALYTICS_INGEST_TOKEN", &s.Ingest.Token},
 	} {
@@ -167,6 +168,7 @@ func (s *settings) applyEnv() error {
 		{"ANALYTICS_MAX_BATCH", &s.Ingest.MaxBatch},
 		{"ANALYTICS_MAX_BODY_BYTES", &s.Ingest.MaxBodyBytes},
 		{"ANALYTICS_MAX_PROPERTIES_BYTES", &s.Ingest.MaxPropertiesBytes},
+		{"ANALYTICS_SESSION_TTL_SECONDS", &s.Dashboard.SessionTTLSeconds},
 	} {
 		if raw := os.Getenv(item.key); raw != "" {
 			value, err := strconv.Atoi(raw)
@@ -175,13 +177,6 @@ func (s *settings) applyEnv() error {
 			}
 			*item.target = integer(value)
 		}
-	}
-	if raw := os.Getenv("ANALYTICS_LOCAL_ADMIN"); raw != "" {
-		value, err := strconv.ParseBool(raw)
-		if err != nil {
-			return errors.New("ANALYTICS_LOCAL_ADMIN must be a boolean")
-		}
-		s.Dashboard.LocalAdmin = value
 	}
 	if raw := os.Getenv("ANALYTICS_GAMES"); raw != "" {
 		s.Games.Allowlist = strings.Split(raw, ",")

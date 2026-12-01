@@ -2,6 +2,9 @@
 import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ElButton, ElDialog, ElOption, ElSelect, ElTable, ElTableColumn } from 'element-plus'
 
+defineProps<{ signingOut: boolean; authError: string }>()
+const emit = defineEmits<{ signOut: []; unauthorized: [] }>()
+
 interface AdminConfig { games: string[]; time_zone: string; environment: string }
 interface Summary {
   event_count: number
@@ -67,7 +70,10 @@ const metrics = computed(() => [
 async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, { signal })
   if (!response.ok) {
-    if (response.status === 401) throw new Error('请使用管理员账号重新登录。')
+    if (response.status === 401) {
+      emit('unauthorized')
+      throw new Error('请重新登录。')
+    }
     const data = await response.json().catch(() => ({}))
     throw new Error(data.error ?? `请求失败 (HTTP ${response.status})`)
   }
@@ -185,6 +191,7 @@ onMounted(() => { void load() })
         <span v-if="settings" class="environment">{{ settings.environment === 'test' ? '测试环境' : '生产环境' }}</span>
         <span class="indicator" :class="{ up: ready === true, down: ready === false }"></span>
         {{ ready === undefined ? '检查服务' : ready ? '服务就绪' : '服务未就绪' }}
+        <ElButton size="small" :loading="signingOut" @click="emit('signOut')">退出登录</ElButton>
       </div>
     </div>
   </header>
@@ -196,6 +203,7 @@ onMounted(() => { void load() })
       </div>
       <ElButton type="primary" :loading="busy" @click="load()">刷新</ElButton>
     </div>
+    <p v-if="authError" role="alert" class="error">{{ authError }}</p>
     <p v-if="error" role="alert" class="error">{{ error }}<span v-if="summary">。当前显示上次成功加载的数据。</span></p>
     <section class="metrics" aria-label="事件概览">
       <div v-for="metric in metrics" :key="metric.title" class="card">

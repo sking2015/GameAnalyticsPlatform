@@ -37,7 +37,7 @@ func TestOverloadDoesNotAcknowledgeEarly(t *testing.T) {
 		Environment: "test", Games: map[string]bool{"demo-game": true},
 		BatchMax: 50, BodyMax: 256 << 10, PropertiesMax: 16 << 10, Concurrent: 1, Timeout: 2 * time.Second,
 	}
-	handler := Router(cfg, store, func() bool { return true }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler := Router(t.Context(), cfg, store, func() bool { return true }, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	payload := `{"game_id":"demo-game","environment":"test","events":[{"event_id":"event","schema_version":1,
 		"event_name":"app_boot","anonymous_id":"user","session_id":"session","sequence":0,"elapsed_ms":0,
 		"timestamp":"2020-01-01T00:00:00Z","game_version":"1","platform":"tiktok","properties":{}}]}`

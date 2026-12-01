@@ -26,8 +26,10 @@ if (-not (Test-Path -LiteralPath config.yaml)) {
 }
 New-Item -ItemType Directory -Force .local | Out-Null
 Push-Location server
+go run ./cmd/bcrypt-hash
 go build -o ../.local/analytics.exe ./cmd/analytics
 Pop-Location
+# 将上一步输出的哈希填入 config.yaml 的 dashboard.admin_password_hash。
 .\.local\analytics.exe
 ```
 
@@ -39,6 +41,8 @@ Pop-Location
 (cd dashboard && npm ci && npm run build)
 [ -e config.yaml ] || cp config.example.yaml config.yaml
 mkdir -p .local
+(cd server && go run ./cmd/bcrypt-hash)
+# 将上一步输出的哈希填入 config.yaml 的 dashboard.admin_password_hash。
 (cd server && go build -o ../.local/analytics ./cmd/analytics)
 ./.local/analytics
 ```
@@ -72,7 +76,7 @@ node tools/simulator/simulate.mjs --mode extra --at $anchor
 
 `-config` 的相对路径以进程工作目录为准。YAML 的 `dashboard.dir` 以所选 YAML 文件所在目录为准，省略时使用同一基准下的 `../dashboard/dist`。兼容旧行为，`ANALYTICS_DASHBOARD_DIR` 的相对路径以进程工作目录为准。绝对路径可直接使用。
 
-示例配置仅启用测试环境的回环地址模式。程序默认关闭 `dashboard.local_admin`，生产即使监听在回环地址也必须关闭该项，并设置 Basic Auth 凭证、上报令牌以及生产游戏白名单。含真实凭证的运行文件使用被 Git 忽略的 `config.yaml` 或 `config.<名称>.yaml`。
+看板使用单管理员账号。首次启动需在 `dashboard.admin_password_hash` 填写 bcrypt 哈希。可以从 `server` 目录运行 `go run ./cmd/bcrypt-hash`，终端会隐藏输入并输出哈希。已有哈希时可跳过生成步骤。升级旧配置时删除 `dashboard.local_admin` 和明文 `dashboard.admin_password`。含实际凭证的运行文件使用被 Git 忽略的 `config.yaml` 或 `config.<名称>.yaml`。
 
 | YAML 字段 | 兼容环境变量 | 程序默认值 |
 | --- | --- | --- |
@@ -85,9 +89,9 @@ node tools/simulator/simulate.mjs --mode extra --at $anchor
 | `mongodb.ttl_days` | `ANALYTICS_TTL_DAYS` | 30 |
 | `games.allowlist` | `ANALYTICS_GAMES`（逗号分隔） | `[demo-game]`，仅限测试 |
 | `dashboard.dir` | `ANALYTICS_DASHBOARD_DIR` | `../dashboard/dist` |
-| `dashboard.local_admin` | `ANALYTICS_LOCAL_ADMIN` | `false` |
 | `dashboard.admin_user` | `ANALYTICS_ADMIN_USER` | 空 |
-| `dashboard.admin_password` | `ANALYTICS_ADMIN_PASSWORD` | 空 |
+| `dashboard.admin_password_hash` | `ANALYTICS_ADMIN_PASSWORD_HASH` | 空，必须填写，支持 cost 10–14 |
+| `dashboard.session_ttl_seconds` | `ANALYTICS_SESSION_TTL_SECONDS` | 86400（24 小时，固定有效期） |
 | `analytics.time_zone` | `ANALYTICS_TIME_ZONE` | `Asia/Manila` |
 | `analytics.query_max_days` | `ANALYTICS_QUERY_MAX_DAYS` | 7 |
 | `ingest.token` | `ANALYTICS_INGEST_TOKEN` | 空 |
@@ -97,17 +101,44 @@ node tools/simulator/simulate.mjs --mode extra --at $anchor
 
 服务启动需要数据库用户具备创建集合及索引、修改集合及 TTL、读取和写入事件的权限。事件日期和服务接收日期都以 UTC 的 BSON Date 保存。部署独立环境时使用不同数据库和数据库账号。
 
+生产服务使用回环地址，公网 HTTPS 由同机反向代理终止。代理必须保留原始 Host，并覆盖转发协议和客户端 IP。以下为 HTTPS 虚拟主机中的转发配置。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Real-IP $remote_addr;
+}
+```
+
+生产应用拒绝非 HTTPS 请求。会话 Cookie 使用 HttpOnly、SameSite=Strict，HTTPS 下设置 Secure。登录和退出等写操作要求 `Origin` 与当前站点同源。单一客户端在 15 分钟内累计 5 次错误登录后锁定 15 分钟，锁定时返回 429 和 `Retry-After`。会话在退出、到期或服务重启后失效。
+
 ## HTTP 接口
 
 ```powershell
 curl.exe http://127.0.0.1:8080/health/live
 curl.exe http://127.0.0.1:8080/health/ready
-curl.exe 'http://127.0.0.1:8080/api/v1/admin/summary?game_id=demo-game'
-curl.exe 'http://127.0.0.1:8080/api/v1/admin/events?game_id=demo-game&event_name=app_boot&anonymous_id=player-001&page=1&page_size=20'
-curl.exe 'http://127.0.0.1:8080/api/v1/admin/sessions/session-001/events?game_id=demo-game'
 ```
 
-启用鉴权时给管理请求加 `-u 用户名`，curl 会提示输入密码。健康接口公开。看板从 `GET /api/v1/admin/config` 读取当前游戏白名单、时区和环境。
+健康接口无需登录。浏览器打开看板后会检查登录状态，未登录时转到 `/login`。管理 API 要求会话 Cookie，未登录时返回 401。通过 PowerShell 调用可使用以下流程。
+
+```powershell
+$base = 'http://127.0.0.1:8080'
+$credential = Get-Credential -UserName 'admin' -Message '请输入看板管理员密码'
+$body = @{
+  username = $credential.UserName
+  password = $credential.GetNetworkCredential().Password
+} | ConvertTo-Json
+$origin = @{ Origin = $base }
+Invoke-RestMethod "$base/api/v1/admin/auth/login" -Method Post -Headers $origin -ContentType 'application/json' -Body $body -SessionVariable adminSession
+Remove-Variable body
+Invoke-RestMethod "$base/api/v1/admin/auth/status" -WebSession $adminSession
+Invoke-RestMethod "$base/api/v1/admin/summary?game_id=demo-game" -WebSession $adminSession
+Invoke-RestMethod "$base/api/v1/admin/auth/logout" -Method Post -Headers $origin -WebSession $adminSession
+```
+
+看板从 `GET /api/v1/admin/config` 读取当前游戏白名单、时区和环境。游戏客户端上报独立于管理员会话，配置上报令牌时使用 Bearer 凭据。
 
 上报接口示例中的时间为发出请求时的 UTC 时间。
 

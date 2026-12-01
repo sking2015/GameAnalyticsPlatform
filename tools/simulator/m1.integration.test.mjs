@@ -45,7 +45,8 @@ test('M1 real HTTP, MongoDB and service lifecycle', { timeout: 150_000 }, async 
   const httpPort = await port()
   const base = `http://127.0.0.1:${httpPort}`
   const token = 'm1-ingest-fixture'
-  const auth = { Authorization: `Basic ${Buffer.from('m1-admin:m1-password').toString('base64')}` }
+  const credentials = { username: 'm1-admin', password: 'm1-password' }
+  let auth = {}
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('ANALYTICS_')))
   const dashboardDir = process.env.M1_DASHBOARD || path.join(root, 'dashboard', 'dist')
   const config = `server:
@@ -59,7 +60,7 @@ games:
 dashboard:
   dir: ${JSON.stringify(path.relative(run, path.resolve(dashboardDir)))}
   admin_user: m1-admin
-  admin_password: m1-password
+  admin_password_hash: '$2a$12$bzQvMGcMCihCq9owIjiVieO9VxZILRWD64AjJoCs5xMrgLkZt4ekS'
 ingest:
   token: ${token}
 `
@@ -97,8 +98,27 @@ ingest:
   const to = new Date(anchor.getTime() + 24_000).toISOString()
   const range = new URLSearchParams({ from, to })
   const prefix = '/api/v1/admin'
+  const authPath = prefix + '/auth'
   const query = new URLSearchParams({ game_id: batch.game_id, from, to })
   const get = (url, headers = auth) => fetch(base + url, { headers, signal: AbortSignal.timeout(4000) })
+  const signIn = (password = credentials.password, origin = base) => fetch(base + authPath + '/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ ...credentials, password }),
+    signal: AbortSignal.timeout(5000),
+  })
+  const signOut = (origin = base) => fetch(base + authPath + '/logout', {
+    method: 'POST', headers: { ...auth, Origin: origin }, signal: AbortSignal.timeout(5000),
+  })
+  async function openSession(ttl = 86400) {
+    const response = await status(await signIn(), 204)
+    const cookie = response.headers.get('set-cookie')
+    assert.match(cookie, /^analytics_session=[A-Za-z0-9_-]{43};/)
+    assert.match(cookie, /; HttpOnly/i)
+    assert.match(cookie, /; SameSite=Strict/i)
+    assert.match(cookie, new RegExp(`; Max-Age=${ttl}(;|$)`, 'i'))
+    return { Cookie: cookie.split(';')[0] }
+  }
   const send = payload => sendBatch(base, payload, token)
   async function status(response, expected) {
     assert.equal(response.status, expected, await response.clone().text())
@@ -137,10 +157,28 @@ ingest:
     await eventually(async () => status(await get('/health/live'), 200))
     await status(await get('/health/ready'), 503)
     await status(await send(batch), 503)
-    await status(await get('/', {}), 401)
+    await status(await get('/', {}), 200)
+    await status(await get('/login', {}), 200)
     await status(await get(`${prefix}/summary?${query}`, {}), 401)
-    await status(await get('/assets/arbitrary.js', {}), 401)
+    await status(await get(`${prefix}/events?${query}`, {}), 401)
+    await status(await get(`${prefix}/config`, {}), 401)
+    await status(await get(authPath + '/status', {}), 401)
     await status(await sendBatch(base, batch), 401)
+  })
+  await t.test('login and logout with server-side session and origin checks', async () => {
+    await status(await signIn('wrong'), 401)
+    await status(await signIn(credentials.password, 'https://foreign.example'), 403)
+    auth = await openSession()
+    const user = await (await status(await get(authPath + '/status'), 200)).json()
+    assert.equal(user.username, credentials.username)
+    await status(await signOut('https://foreign.example'), 403)
+    await status(await get(authPath + '/status'), 200)
+    const previous = auth
+    const logout = await status(await signOut(), 204)
+    assert.match(logout.headers.get('set-cookie'), /Max-Age=0/)
+    await status(await get(authPath + '/status', previous), 401)
+    auth = await openSession()
+    assert.notEqual(auth.Cookie, previous.Cookie)
   })
   let db = startDB()
   await t.test('initialization, real batch, repeat and extra', async () => {
@@ -152,12 +190,12 @@ ingest:
     await simulate('repeat', 0, 10)
     await totals(10, 2, 3)
     if (process.env.M1_BROWSER) {
-      await captureDashboard({ base, auth, run, port: await port(), counts: [10, 2, 3], range })
+      await captureDashboard({ base, credentials, run, port: await port(), counts: [10, 2, 3], range })
     }
     await simulate('extra', 1, 0)
     await totals(11, 2, 3)
     if (process.env.M1_BROWSER) {
-      await captureDashboard({ base, auth, run, port: await port(), counts: [11, 2, 3], range })
+      await captureDashboard({ base, credentials, run, port: await port(), counts: [11, 2, 3], range })
     }
   })
   await t.test('filters, pagination, scoped session sequence and time boundaries', async () => {
@@ -221,15 +259,26 @@ ingest:
     await receipt(recoveryBatch, 0, 1)
     await receipt(onlyExtra, 0, 1)
     await totals(12, 2, 3)
+    for (let i = 0; i < 5; i++) await status(await signIn('wrong'), 401)
+    const locked = await status(await signIn(), 429)
+    assert.ok(Number(locked.headers.get('retry-after')) > 0)
+    const beforeRestart = auth
     await stop(api)
     env.ANALYTICS_TTL_DAYS = '31'
     env.ANALYTICS_GAMES = 'demo-game'
+    env.ANALYTICS_SESSION_TTL_SECONDS = '2'
     api = launch(process.env.M1_ANALYTICS, ['-config', path.relative(root, explicitConfig)], 'analytics')
     await eventually(async () => status(await get('/health/ready'), 200))
+    await status(await get(authPath + '/status', beforeRestart), 401)
+    auth = await openSession(2)
     await status(await get('/'), 200)
     await totals(12, 2, 3)
     const allGames = new URLSearchParams({ all_games: 'true', from, to })
     const combined = await (await status(await get(`${prefix}/summary?${allGames}`), 200)).json()
     assert.deepEqual([combined.event_count, combined.anonymous_user_count, combined.session_count], [12, 2, 3])
+    await delay(2100)
+    await status(await get(authPath + '/status'), 401)
+    auth = await openSession(2)
+    await status(await get(authPath + '/status'), 200)
   })
 })

@@ -13,7 +13,7 @@ async function poll(check, failure) {
   throw new Error(failure)
 }
 
-export async function captureDashboard({ base, auth, run, port, counts, range }) {
+export async function captureDashboard({ base, credentials, run, port, counts, range }) {
   const browser = spawn(process.env.M1_BROWSER, [
     '--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(run, 'chrome-' + counts[0])}`, 'about:blank',
@@ -64,11 +64,21 @@ export async function captureDashboard({ base, auth, run, port, counts, range })
       if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? 'browser evaluation failed')
       return result.result.value
     }
-    await rpc('Network.enable')
-    await rpc('Network.setExtraHTTPHeaders', { headers: auth })
     await rpc('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1160, deviceScaleFactor: 1, mobile: false })
     await rpc('Page.navigate', { url: base })
+    await poll(() => evaluate('location.pathname === "/login" && !!document.querySelector(".login-panel")'), 'login page did not render')
+    await evaluate(`(() => {
+      for (const [name, value] of Object.entries(${JSON.stringify(credentials)})) {
+        const input = document.querySelector('.login-panel input[name="' + name + '"]');
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      document.querySelector(".login-panel button").click();
+    })()`)
     await poll(() => evaluate('!!document.querySelector(".indicator.up") && !document.querySelector(".overview .is-loading")'), 'dashboard failed to load')
+    await evaluate('window.__beforeReload = true')
+    await rpc('Page.reload')
+    await poll(() => evaluate('!window.__beforeReload && location.pathname === "/" && !!document.querySelector(".indicator.up") && !document.querySelector(".overview .is-loading")'), 'browser session did not survive reload')
     const cards = () => evaluate('[...document.querySelectorAll(".card strong")].map(node => Number(node.textContent))')
     const setRange = (from, to) => evaluate(`(() => {
       const dates = document.querySelectorAll('.date input[type="datetime-local"]');
@@ -151,6 +161,8 @@ export async function captureDashboard({ base, auth, run, port, counts, range })
     await clickArrow(0)
     await evaluate(`(${option('全部')}).click(); document.querySelector(".filters button").click()`)
     await poll(async () => (await cards())[0] === 4, 'clearing the filter failed to restore all matching events')
+    await evaluate('document.querySelector(".status button").click()')
+    await poll(() => evaluate('location.pathname === "/login" && !!document.querySelector(".login-panel")'), 'logout did not return to login')
   } finally {
     socket?.close()
     if (browser.pid && browser.exitCode === null && browser.signalCode === null) {

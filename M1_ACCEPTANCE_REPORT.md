@@ -31,8 +31,7 @@
 
 ## 看板截图
 
-- [同批重发后 10 条事件、2 个匿名用户、3 个会话](docs/m1/dashboard-10.png)
-- [补发后 11 条事件、2 个匿名用户、3 个会话](docs/m1/dashboard-11.png)
+重发和补发后的看板截图保存在本机 `docs/m1/`。
 
 ## 未通过与未验证
 
@@ -54,3 +53,13 @@
 | `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o ../.local/analytics-linux-amd64 ./cmd/analytics`（对应 Go 构建环境） | 交叉编译通过，Linux VPS 运行未实测 |
 
 集成测试日志和浏览器截图位于 `.local/m1-test-u8JkH1`。原有事件协议、MongoDB 集合与索引，以及看板查询均通过回归验收。
+
+## 管理后台鉴权回归验收
+
+| 验证 | 结果 |
+| --- | --- |
+| `go test -v ./...`、`go vet ./...` | 通过。覆盖生产 HTTPS、非回环来源的转发头不受信、生产 Cookie 属性、同源校验、临时锁定到期和旧绕过配置移除 |
+| `go build`（服务和 bcrypt 哈希工具）、`npm.cmd run build -- --outDir ../.local/dashboard-auth` | Windows 后端与工具构建、前端类型检查与生产构建通过。Linux amd64 交叉编译通过 |
+| `node --test tools/simulator/m1.integration.test.mjs`（MongoDB 8.2 和无头 Chrome） | 8 项通过，0 失败，0 跳过。验证正确和错误登录、管理 API 的匿名 401、刷新保留 Cookie、退出撤销 Session、到期与重启后需要重新登录、连续错误返回 429，以及埋点上报、去重、断线恢复和看板查询 |
+
+本次集成测试日志与浏览器截图位于 `.local/m1-test-ctTbsX`。生产 HTTPS 在应用层通过模拟反向代理请求验证，实际 VPS 和反向代理部署未实测。

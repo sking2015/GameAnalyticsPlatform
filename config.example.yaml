@@ -1,7 +1,7 @@
 # Copy to config.yaml for local development. Keep real credentials in the
 # ignored runtime file or in environment overrides.
 server:
-  # HTTP listen address. Use a loopback IP for local administration.
+  # HTTP listen address. Production must use a loopback IP behind an HTTPS proxy.
   addr: "127.0.0.1:8080"
   # test or production; must match the database name suffix.
   environment: test
@@ -27,12 +27,11 @@ dashboard:
   # Relative to this YAML file, or an absolute path.
   # The program default if omitted is ../dashboard/dist.
   dir: dashboard/dist
-  # Enabled here for loopback development in test only. Program default: false.
-  local_admin: true
-  # Basic Auth credentials for the dashboard and admin API when local_admin is false.
-  # The username cannot contain a colon. Use HTTPS for public access.
-  admin_user: ""
-  admin_password: ""
+  # Single administrator account. Generate the hash with go run ./cmd/bcrypt-hash.
+  admin_user: admin
+  admin_password_hash: ""
+  # Absolute session lifetime in seconds (1–2592000). Default is 24 hours.
+  session_ttl_seconds: 86400
 
 analytics:
   # IANA time zone used for the default date range and dashboard timestamps.
