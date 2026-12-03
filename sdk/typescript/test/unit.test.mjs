@@ -6,7 +6,9 @@ import { config, fakePlatform, response200, settle } from './fake-platform.mjs'
 
 const ok = { result: 'success' }
 const fail = { result: 'failure', error_code: 'EXPECTED' }
-const options = override => ({ ...config, debug: true, ...override })
+const options = override => ({
+  ...config, baseUrl: 'http://127.0.0.1:8080', environment: 'test', ingestToken: 'test-token', debug: true, ...override,
+})
 
 test('capture is asynchronous, immutable, and produces the complete frozen wire payload', async () => {
   const h = fakePlatform({ deviceInfo: () => ({ device_model: 'Pixel', os: 'Android', serial: 'private' }) })
@@ -25,7 +27,7 @@ test('capture is asynchronous, immutable, and produces the complete frozen wire 
   const result = await sdk.flush()
   assert.deepEqual(result, { status: 'sent', accepted: 2, duplicates: 0, dropped: 0, pending: 0 })
   const call = h.calls[0]
-  assert.equal(call.url, config.baseUrl + '/api/v1/events/batch')
+  assert.equal(call.url, options().baseUrl + '/api/v1/events/batch')
   assert.deepEqual(call.headers, { 'Content-Type': 'application/json', Authorization: 'Bearer test-token' })
   const [one, two] = call.batch.events
   assert.deepEqual(one, {
@@ -113,6 +115,44 @@ test('standard helpers maintain valid stage, level, advertising and lifecycle li
   assert.equal(first('session_show').sequence, 1)
   assert.notEqual(first('session_show').session_id, records[0].session_id)
   assert.equal(records[records.length - 1].event_name, 'session_hide')
+})
+
+test('level checkpoints retain the attempt and distinguish wave start from wave clear', async () => {
+  const h = fakePlatform()
+  const sdk = createAnalytics(options(), h.adapter)
+  const e = sdk.events
+  const attempt = e.levelStart(7, 'battle')
+  assert.equal(e.levelEvent(attempt, 'battle_start'), true)
+  assert.equal(e.levelProgress(attempt, 'wave_start', 2), true)
+  assert.equal(e.levelEvent(attempt, 'random_reward', {
+    progress: 2, rewardId: 'attack_speed', customData: { offered_reward_ids: ['attack_speed', 'shield'] },
+  }), true)
+  assert.equal(e.levelEvent(attempt, 'power_fire_start', { progress: 2 }), true)
+  assert.equal(e.levelEvent(attempt, 'power_fire_end', { progress: 2, durationMs: 800, reason: 'released' }), true)
+  assert.equal(e.levelProgress(attempt, 'wave_clear', 2), true)
+  assert.equal(e.levelProgress(attempt, 'wave_start', 0), false)
+  assert.equal(e.levelFail(attempt), true)
+  assert.equal(e.levelProgress(attempt, 'wave_clear', 3), false)
+  const retry = e.levelRetry(attempt)
+  assert.equal(e.levelProgress(retry, 'wave_start', 1), true)
+  await sdk.flush()
+
+  const rows = h.records().slice(1, 7)
+  assert.deepEqual(rows.map(row => [row.event_name, row.properties.checkpoint, row.properties.progress]), [
+    ['level_event', 'battle_start', undefined],
+    ['level_progress', 'wave_start', 2],
+    ['level_event', 'random_reward', 2],
+    ['level_event', 'power_fire_start', 2],
+    ['level_event', 'power_fire_end', 2],
+    ['level_progress', 'wave_clear', 2],
+  ])
+  assert.ok(rows.every(row => row.properties.attempt_id === attempt.id && row.properties.level === 7))
+  assert.equal(rows[2].properties.reward_id, 'attack_speed')
+  assert.deepEqual(rows[2].properties.custom_data, { offered_reward_ids: ['attack_speed', 'shield'] })
+  assert.equal(rows[4].properties.duration_ms, 800)
+  assert.equal(rows[4].properties.reason, 'released')
+  assert.equal(h.records().at(-1).properties.attempt_id, retry.id)
+  assert.notEqual(attempt.id, retry.id)
 })
 
 test('offline storage survives a restart with the same installation and unchanged old event IDs', async () => {
@@ -310,7 +350,7 @@ test('simulated browser adapter uses injected device dimensions, secure randomne
     },
   }
   try {
-    const sdk = createAnalytics(config, createBrowserAdapter(() => ({ os: 'Browser fixture' })))
+    const sdk = createAnalytics(options(), createBrowserAdapter(() => ({ os: 'Browser fixture' })))
     sdk.track('page_event')
     assert.equal((await sdk.flush()).accepted, 1)
     assert.equal(configs[0].cfg.credentials, 'omit')

@@ -230,6 +230,52 @@ ingest:
     const timeline = await listing('sessions/session-001/events', Object.fromEntries(query))
     assert.deepEqual(timeline.items.map(event => event.sequence), [1, 2, 3, 4])
     assert.ok(timeline.items.every(event => event.game_id === 'demo-game'))
+    const timelinePath = 'sessions/session-001/events'
+    const filters = Object.fromEntries(query)
+    const lastPage = await listing(timelinePath, { ...filters, page: 'last', page_size: '3' })
+    assert.deepEqual([lastPage.page, lastPage.has_more, lastPage.items.map(event => event.sequence)], [2, false, [4]])
+    const fullLast = await listing(timelinePath, { ...filters, page: 'last', page_size: '2' })
+    assert.deepEqual([fullLast.page, fullLast.has_more, fullLast.items.map(event => event.sequence)], [2, false, [3, 4]])
+    const emptyLast = await listing('sessions/nonexistent/events', { ...filters, page: 'last', page_size: '2' })
+    assert.deepEqual([emptyLast.page, emptyLast.has_more, emptyLast.items], [1, false, []])
+    const eventFilters = { ...filters, event_name: 'app_boot', anonymous_id: 'player-001', page_size: '1' }
+    const lastEvent = await listing('events', { ...eventFilters, page: 'last' })
+    assert.deepEqual([lastEvent.page, lastEvent.has_more, lastEvent.items.map(event => event.session_id)],
+      [2, false, ['session-001']])
+    const allEventFilters = Object.fromEntries(allGames)
+    const allEvents = await listing('events', allEventFilters)
+    const multiple = new URLSearchParams({ from, to })
+    const choices = {
+      game_id: ['demo-game', 'other-game'],
+      event_name: ['level_start', 'level_complete', 'ad_button_click'],
+      anonymous_id: ['player-001', 'player-unused'],
+      session_id: ['session-001', 'session-003'],
+      platform: ['tiktok', 'web'],
+    }
+    for (const [field, values] of Object.entries(choices)) {
+      for (const value of values) multiple.append(field, value)
+    }
+    const matching = allEvents.items.filter(row =>
+      Object.entries(choices).every(([field, values]) => values.includes(row[field])))
+    assert.equal(matching.length, 6)
+    const selectedEvents = await (await status(await get(`${prefix}/events?${multiple}`), 200)).json()
+    assert.deepEqual(selectedEvents.items.map(event => event._id), matching.map(event => event._id))
+    const selectedSummary = await (await status(await get(`${prefix}/summary?${multiple}`), 200)).json()
+    assert.equal(selectedSummary.event_count, matching.length)
+    const selectedLast = await (await status(await get(`${prefix}/events?${multiple}&page=last&page_size=2`), 200)).json()
+    assert.deepEqual([selectedLast.page, selectedLast.has_more, selectedLast.items.map(event => event._id)],
+      [3, false, matching.slice(4).map(event => event._id)])
+    const multiGameOptions = await (await status(await get(
+      `${prefix}/filter-values?${multiple}&field=platform`), 200)).json()
+    assert.deepEqual(multiGameOptions.values, ['tiktok', 'web'])
+    await status(await get(`${prefix}/events?${multiple}&game_id=not-allowed`), 400)
+    await status(await get(`${prefix}/sessions/session-001/events?${multiple}`), 400)
+    const selectedTimeline = await (await status(await get(
+      `${prefix}/sessions/session-001/events?${query}&event_name=level_start&event_name=level_complete`), 200)).json()
+    assert.deepEqual(selectedTimeline.items.map(event => event.sequence), [3, 4])
+    const lastCombined = await listing('events', { ...allEventFilters, page: 'last', page_size: '5' })
+    assert.deepEqual([lastCombined.page, lastCombined.has_more, lastCombined.items.map(event => event._id)],
+      [3, false, allEvents.items.slice(10).map(event => event._id)])
     const smallRange = await listing('events', {
       game_id: 'demo-game', session_id: 'session-001',
       from: anchor.toISOString(), to: new Date(anchor.getTime() + 1000).toISOString(),

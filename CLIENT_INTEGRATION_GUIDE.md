@@ -65,6 +65,7 @@ Content-Type: application/json
 | `login_start`、`login_result`、`offline_mode_enter` | 发起登录时、取得实际结果时、确实切换到单机时分别记录 |
 | `home_enter`、`tutorial_start`、`tutorial_complete` | 首页实际呈现、新手引导实际开始、业务确认完成时记录 |
 | `level_start`、`level_complete`、`level_fail` | 开始一次可玩的尝试、业务确认通关、业务明确失败时记录。退出或退后台保留无终止事件状态 |
+| `level_progress`、`level_event` | 到达关内节点或发生玩法行为时记录，复用当前尝试的 `attempt_id`。Capybara 开始和清完同一波时传相同的 `progress`，用 `checkpoint` 区分 |
 | `ad_opportunity`、`ad_button_click` | 玩家确实可触发广告时生成 opportunity_id；该机会被点击时引用原 ID |
 | `ad_preload_start`、`ad_preload_success`、`ad_preload_fail` | 发起预加载及取得明确结果时记录，同一预加载用同一个 preload_id |
 | `ad_show_request`、`ad_show_success`、`ad_show_fail` | 每次 SDK 展示调用前生成 ad_trace_id；取得 SDK 调用的明确结果后复用该 ID 记录结果 |

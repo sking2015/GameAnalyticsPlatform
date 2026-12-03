@@ -26,6 +26,7 @@ type Store interface {
 	Ping(context.Context) error
 	Insert(context.Context, []model.Event) (repository.Receipt, error)
 	Summary(context.Context, repository.Filter) (repository.Summary, error)
+	EventCount(context.Context, repository.Filter, int64) (int64, error)
 	List(context.Context, repository.Filter, int, int, bool) ([]model.Event, bool, error)
 	FilterValues(context.Context, repository.Filter, string, string) ([]string, error)
 	AnalyticsEvents(context.Context, repository.Filter) ([]model.Event, error)
@@ -179,19 +180,26 @@ func (a api) ingest(c *gin.Context) {
 }
 
 func (a api) gameFilter(c *gin.Context) (repository.Filter, error) {
-	f := repository.Filter{Game: c.Query("game_id")}
+	var f repository.Filter
+	games := c.QueryArray("game_id")
 	switch c.Query("all_games") {
 	case "true":
-		if f.Game != "" || c.Param("id") != "" {
+		if (len(games) > 0 && !slices.Equal(games, []string{""})) || c.Param("id") != "" {
 			return f, errors.New("all_games cannot be combined with game_id or used for a session timeline")
 		}
 		for game := range a.cfg.Games {
 			f.Games = append(f.Games, game)
 		}
 	case "":
-		if !a.cfg.Games[f.Game] {
-			return f, errors.New("game_id must be an allowed game")
+		if len(games) == 0 || (c.Param("id") != "" && len(games) != 1) {
+			return f, errors.New("provide an allowed game_id, with exactly one game_id for a session timeline")
 		}
+		for _, game := range games {
+			if !a.cfg.Games[game] {
+				return f, errors.New("game_id must be an allowed game")
+			}
+		}
+		f.Games = games
 	default:
 		return f, errors.New("all_games must be true when provided")
 	}
@@ -203,20 +211,26 @@ func (a api) query(c *gin.Context) (repository.Filter, error) {
 	if err != nil {
 		return f, err
 	}
-	f.Name, f.User, f.Session = c.Query("event_name"), c.Query("anonymous_id"), c.Query("session_id")
-	f.Platform = c.Query("platform")
-	if f.Platform != "" && !model.ValidText(f.Platform, 32) {
-		return f, errors.New("invalid platform filter")
-	}
+	f.Names, f.Users = c.QueryArray("event_name"), c.QueryArray("anonymous_id")
+	f.Sessions, f.Platforms = c.QueryArray("session_id"), c.QueryArray("platform")
 	if id := c.Param("id"); id != "" {
-		f.Session = id
+		f.Sessions = []string{id}
 	}
 	for _, field := range []struct {
-		value string
-		max   int
-	}{{f.Name, 64}, {f.User, 128}, {f.Session, 128}} {
-		if field.value != "" && !model.ValidText(field.value, field.max) {
-			return f, errors.New("invalid event, user or session filter")
+		values *[]string
+		name   string
+		max    int
+	}{
+		{&f.Names, "event_name", 64}, {&f.Users, "anonymous_id", 128},
+		{&f.Sessions, "session_id", 128}, {&f.Platforms, "platform", 32},
+	} {
+		if slices.Equal(*field.values, []string{""}) {
+			*field.values = nil
+		}
+		for _, value := range *field.values {
+			if !model.ValidText(value, field.max) {
+				return f, fmt.Errorf("invalid %s filter", field.name)
+			}
 		}
 	}
 	now := time.Now().In(a.cfg.Zone)
@@ -336,9 +350,13 @@ func (a api) list(c *gin.Context) {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
+	timeline := c.Param("id") != ""
+	pageQuery := c.DefaultQuery("page", "1")
+	last := pageQuery == "last"
+	const maxPage = 10000
+	page, pageErr := strconv.Atoi(pageQuery)
 	size, sizeErr := strconv.Atoi(c.DefaultQuery("page_size", "50"))
-	if err != nil || sizeErr != nil || page < 1 || page > 10000 || size < 1 || size > 100 {
+	if (!last && (pageErr != nil || page < 1 || page > maxPage)) || sizeErr != nil || size < 1 || size > 100 {
 		fail(c, http.StatusBadRequest, "page must be 1-10000 and page_size 1-100")
 		return
 	}
@@ -346,10 +364,19 @@ func (a api) list(c *gin.Context) {
 		fail(c, http.StatusServiceUnavailable, "database not initialized")
 		return
 	}
-	items, more, err := a.store.List(c.Request.Context(), f, page, size, c.Param("id") != "")
+	ctx := c.Request.Context()
+	if last {
+		count, err := a.store.EventCount(ctx, f, int64(maxPage*size))
+		if err != nil {
+			a.dbFailure(c, "count timeline events", err)
+			return
+		}
+		page = max(1, int((count+int64(size)-1)/int64(size)))
+	}
+	items, more, err := a.store.List(ctx, f, page, size, timeline)
 	if err != nil {
 		a.dbFailure(c, "list", err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "page": page, "page_size": size, "has_more": more && page < 10000})
+	c.JSON(http.StatusOK, gin.H{"items": items, "page": page, "page_size": size, "has_more": more && page < maxPage})
 }

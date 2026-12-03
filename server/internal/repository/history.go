@@ -267,12 +267,12 @@ func (s *Store) AnalyticsFirsts(ctx context.Context, users []analytics.User) ([]
 }
 
 func (s *Store) AnalyticsDaily(ctx context.Context, f Filter) ([]analytics.DailyActivity, error) {
-	game := f.match()["game_id"]
-	match := bson.M{"game_id": game, "day": bson.M{
+	filters := f.match()
+	match := bson.M{"game_id": filters["game_id"], "day": bson.M{
 		"$gte": f.From.In(s.zone).Format(time.DateOnly), "$lt": f.To.In(s.zone).Format(time.DateOnly),
 	}}
-	if f.Platform != "" {
-		match["platform"] = f.Platform
+	if platform, ok := filters["platform"]; ok {
+		match["platform"] = platform
 	}
 	cursor, err := s.db.Collection(dailyCollection).Aggregate(ctx, bson.A{
 		bson.M{"$match": match},

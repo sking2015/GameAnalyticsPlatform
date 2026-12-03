@@ -43,6 +43,19 @@
 | `level_start` | level、attempt_id | scene | 一次关卡尝试开始。SDK 内部的 level_attempt_id 写为协议属性 attempt_id，每次重试生成新值 |
 | `level_complete` | level、attempt_id | duration_ms、scene | 对应尝试成功通关 |
 | `level_fail` | level、attempt_id | duration_ms、reason、scene | 对应尝试明确失败 |
+| `level_progress` | level、attempt_id、checkpoint、progress | scene | 关内里程碑。progress 为正整数，含义由游戏定义 |
+| `level_event` | level、attempt_id、checkpoint | progress、reward_id、duration_ms、reason、custom_data、scene | 同一次关卡尝试中的玩法行为 |
+
+Capybara 的 `progress` 是波次号，同一波的 `wave_start` 和 `wave_clear` 使用相同的值。`level_event` 的初始节点如下。
+
+| checkpoint | 上报时机 |
+|---|---|
+| `battle_start` | 本次尝试首次正式接战 |
+| `random_reward` | 玩家确认强化选择。可用 `reward_id` 记录所选奖励，`custom_data` 对象记录候选项等游戏专属属性 |
+| `power_fire_start` | 能量宣泄实际开始 |
+| `power_fire_end` | 能量宣泄结束。可带 `duration_ms` 和 `reason`，如 `released` 或 `energy_depleted` |
+
+其他游戏可定义自己的节点。`level_event` 在已知当前阶段时可附带正整数 `progress`。进度和玩法行为均复用当前尝试的 `attempt_id`，在该次尝试结算前上报。
 
 ## 广告
 

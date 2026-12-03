@@ -1,17 +1,28 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElOption, ElSelect } from 'element-plus'
 
 const props = defineProps<{
   id: string
-  field: 'event_name' | 'anonymous_id' | 'session_id' | 'platform' | 'game_version'
+  field?: 'event_name' | 'anonymous_id' | 'session_id' | 'platform' | 'game_version'
   label: string
-  scope: string
+  scope?: string
+  choices?: string[]
   disabled?: boolean
 }>()
-const value = defineModel<string>({ required: true })
+const value = defineModel<string>({ default: '' })
+const selected = defineModel<string[]>('selected')
+const multiple = computed(() => selected.value !== undefined)
+const selection = computed({
+  get: () => selected.value ?? value.value,
+  set(next: string | string[]) {
+    if (Array.isArray(next)) selected.value = next
+    else value.value = next
+  },
+})
 const emit = defineEmits<{ unauthorized: [] }>()
 const options = ref<string[]>([])
+const visibleOptions = computed(() => [...new Set([...(props.choices ?? options.value), ...(selected.value ?? [])])])
 const loading = ref(false)
 const failed = ref(false)
 let request: AbortController | undefined
@@ -28,6 +39,7 @@ watch(() => props.scope, reset)
 onBeforeUnmount(reset)
 
 async function load(search = '') {
+  if (!props.field) return
   reset()
   const controller = new AbortController()
   request = controller
@@ -59,13 +71,23 @@ async function load(search = '') {
 <template>
   <div class="filter-choice">
     <label :for="id">{{ label }}</label>
-    <ElSelect :id="id" v-model="value" :aria-label="label" :disabled="disabled"
-      filterable remote remote-show-suffix :empty-values="[null, undefined]" placeholder="全部"
-      :loading="loading" loading-text="正在加载" :remote-method="load"
-      @visible-change="open => { if (open) load() }">
-      <ElOption label="全部" value="" />
-      <ElOption v-for="option in options" :key="option" :label="option" :value="option" />
-      <template v-if="failed" #footer>加载失败，请检查时间范围或重试</template>
+    <ElSelect :id="id" v-model="selection" :aria-label="label" :disabled="disabled"
+      filterable :remote="!!field" remote-show-suffix :empty-values="[null, undefined]" placeholder="全部"
+      :multiple="multiple" :clearable="multiple" :collapse-tags="multiple" :collapse-tags-tooltip="multiple"
+      :popper-class="multiple ? 'filter-checkbox-menu' : undefined"
+      :loading="loading" :remote-method="load">
+      <ElOption v-if="!multiple" label="全部" value="" />
+      <ElOption v-for="option in visibleOptions" :key="option" :label="option" :value="option">
+        <template v-if="multiple">
+          <span class="filter-option-checkbox" aria-hidden="true">{{ selected?.includes(option) ? '✓' : '' }}</span>
+          <span class="filter-option-label">{{ option }}</span>
+        </template>
+      </ElOption>
+      <template #empty>
+        <span v-if="loading">正在加载</span>
+        <span v-else-if="failed">加载失败，请检查时间范围或重新打开筛选</span>
+        <span v-else>没有匹配的选项</span>
+      </template>
     </ElSelect>
   </div>
 </template>

@@ -18,6 +18,14 @@ export interface Activity {
 
 export interface ShowOptions { preload?: AdPreload; rewardExpected?: boolean }
 
+export interface LevelEventOptions {
+  progress?: number
+  rewardId?: string
+  durationMs?: number
+  reason?: string
+  customData?: Properties
+}
+
 interface EventSink {
   record(name: string, properties?: Properties): boolean
   identity(): object
@@ -78,6 +86,20 @@ export class StandardEvents {
   }
   levelFail(attempt: LevelAttempt | undefined, reason?: string, ms?: number): boolean {
     return this.resolve(attempt, 'attempt', () => 'level_fail', { result: 'failure', error_code: 'level_fail' }, ms, false, { reason })
+  }
+
+  levelProgress(attempt: LevelAttempt | undefined, checkpoint: string, progress: number): boolean {
+    return this.levelCheckpoint(attempt, 'level_progress', checkpoint, { progress })
+  }
+
+  levelEvent(attempt: LevelAttempt | undefined, checkpoint: string, options: LevelEventOptions = {}): boolean {
+    return this.safe(false, () => {
+      const { progress, rewardId, durationMs, reason, customData } = options
+      return this.levelCheckpoint(attempt, 'level_event', checkpoint, {
+        progress, reward_id: rewardId === undefined ? undefined : this.text(rewardId),
+        ...this.duration(durationMs), reason: reason === undefined ? undefined : this.text(reason), custom_data: customData,
+      })
+    })
   }
 
   adOpportunity(placement: string, level?: number): AdOpportunity | undefined {
@@ -156,6 +178,17 @@ export class StandardEvents {
   private find(handle: Reference<Kind> | undefined, kind: Kind): Link | undefined {
     const link = handle && this.links.get(handle)
     return link && link.kind === kind && link.session === this.sink.identity() ? link : undefined
+  }
+
+  private levelCheckpoint(attempt: LevelAttempt | undefined, name: 'level_progress' | 'level_event',
+    checkpoint: string, fields: Properties): boolean {
+    return this.safe(false, () => {
+      const link = this.find(attempt, 'attempt')
+      if (!link || link.result) return false
+      const progress = fields.progress
+      if ((name === 'level_progress' || progress !== undefined) && (!integer(progress) || progress === 0)) return false
+      return this.record(name, { ...link.properties, ...fields, checkpoint: this.text(checkpoint) })
+    })
   }
 
   private resolve(handle: Reference<Kind> | undefined, kind: Kind, name: (status: Outcome['result']) => string,

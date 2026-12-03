@@ -115,7 +115,7 @@ ingest:
     return JSON.parse(stdout)
   }
   const fixedDate = recentDate(zone, 12)
-  const expectedTables = ['overview', 'launch', 'launch_groups', 'stages', 'funnel', 'levels', 'exception_types',
+  const expectedTables = ['overview', 'launch', 'launch_groups', 'stages', 'funnel', 'levels', 'level_progress', 'level_unresolved', 'exception_types',
     'exception_devices', 'exception_trace', 'ads_totals', 'first_ad_levels', 'ad_waits', 'ad_placements',
     'ad_rewards', 'retention', 'entry_events']
   const retentionRow = (report, dimension, group) => reportTable(report, 'retention').find(row => row[1] === dimension && row[2] === group)
@@ -168,8 +168,8 @@ ingest:
     assertRate(level1[4], 1, 7)
     assertRate(level1[6], 4, 6)
     assertRate(level1[7], 2, 6)
-    assert.deepEqual(level1.slice(8), [0, 4, 2000, 2000, 2000, 2000])
-    assert.deepEqual(level2, [2, 3, 3, rate(0,3), rate(0,3), 0, rate(0,3), rate(0,3), 0, 0, null, null, null, null])
+    assert.deepEqual(level1.slice(8), [0, 4, 2000, 2000, 2000, 2000, 4, 2, 1])
+    assert.deepEqual(level2, [2, 3, 3, rate(0,3), rate(0,3), 0, rate(0,3), rate(0,3), 0, 0, null, null, null, null, 0, 0, 3])
     assert.deepEqual(reportTable(fixed, 'exception_types'), [
       ['ad_preload_fail', 'PRELOAD', 'unknown', 2, 2], ['ad_show_fail', 'SDK_SHOW', 'unknown', 1, 1],
       ['login_result', 'LOGIN_TIMEOUT', 'unknown', 3, 3], ['network_error', 'TIMEOUT', 'gameplay', 1, 1],
@@ -252,6 +252,15 @@ ingest:
       ['ad_reward_granted', { ad_trace_id: 'orphan' }],
       ['level_start', { level: 1, attempt_id: 'right' }],
       ['level_complete', { level: 1, attempt_id: 'wrong' }],
+      ['level_event', { level: 1, attempt_id: 'right', checkpoint: 'battle_start' }],
+      ['level_progress', { level: 1, attempt_id: 'right', checkpoint: 'wave_start', progress: 2 }],
+      ['level_progress', { level: 1, attempt_id: 'right', checkpoint: 'wave_start', progress: 2 }],
+      ['level_progress', { level: 1, attempt_id: 'right', checkpoint: 'wave_clear', progress: 2 }],
+      ['level_progress', { level: 1, attempt_id: 'wrong', checkpoint: 'wave_clear', progress: 9 }],
+      ['level_start', { level: 1, attempt_id: 'retry' }],
+      ['level_progress', { level: 1, attempt_id: 'retry', checkpoint: 'wave_start', progress: 2 }],
+      ['level_fail', { level: 1, attempt_id: 'retry' }],
+      ['level_progress', { level: 1, attempt_id: 'retry', checkpoint: 'wave_clear', progress: 3 }],
     ].map(([event_name, properties], index) => ({
       event_id: `rewards-${index}`, schema_version: 1, event_name, elapsed_ms: index * 100,
       anonymous_id: 'edge-01', session_id: 'edge-rewards', sequence: index + 1,
@@ -261,7 +270,15 @@ ingest:
     assert.equal((await sendBatch(base, { game_id: 'edge-game', environment: 'test', events: rewardEvents.reverse() }, token)).status, 200)
     const linked = await report('edge-game', nextDate)
     assert.deepEqual(reportTable(linked, 'ad_rewards')[0], ['全部', 1, 1, 1])
-    assertRate(reportTable(linked, 'levels')[0][6], 0, 1)
+    const level = reportTable(linked, 'levels')[0]
+    assertRate(level[6], 0, 1)
+    assert.deepEqual(level.slice(14), [0, 1, 1])
+    assert.deepEqual(reportTable(linked, 'level_progress'), [
+      ['edge-game', 1, null, 'battle_start', 1, 1],
+      ['edge-game', 1, 2, 'wave_start', 1, 2],
+      ['edge-game', 1, 2, 'wave_clear', 1, 1],
+    ])
+    assert.deepEqual(reportTable(linked, 'level_unresolved'), [['edge-game', 1, 2, 'wave_clear', 1]])
   })
 
   await t.test('multi-day deduplication, version and platform filters, and cross-game isolation', async () => {

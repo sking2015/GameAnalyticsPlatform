@@ -66,7 +66,9 @@ func (a api) analyticsReport(c *gin.Context) {
 	}
 	scope.From = start.AddDate(0, 0, -1)
 	scope.To = end.AddDate(0, 0, 7)
-	scope.Platform = q.Platform
+	if q.Platform != "" {
+		scope.Platforms = []string{q.Platform}
+	}
 	dailyScope := scope
 	if now.Before(scope.To) {
 		scope.To = now

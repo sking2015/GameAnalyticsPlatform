@@ -15,7 +15,7 @@ var ActivityNames = []string{"game_ready", "home_enter", "tutorial_start", "tuto
 	"level_complete", "level_fail", "ad_opportunity", "session_heartbeat"}
 
 var PropertyNames = []string{"device_model", "os", "network_type", "online_mode", "launch_source",
-	"stage", "stage_trace_id", "duration_ms", "result", "error_code", "level", "attempt_id", "scene",
+	"stage", "stage_trace_id", "duration_ms", "result", "error_code", "level", "attempt_id", "scene", "checkpoint", "progress",
 	"placement", "opportunity_id", "ad_trace_id", "preload_id", "reward_expected"}
 
 type sessionID struct {

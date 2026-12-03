@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"cmp"
 	"slices"
 	"sort"
 	"time"
@@ -9,23 +10,57 @@ import (
 )
 
 type levelAttempt struct {
-	start, end model.Event
+	start, end     model.Event
+	checkpoints    map[levelCheckpoint]bool
+	lastCheckpoint levelCheckpoint
+}
+
+type levelCheckpoint struct {
+	game            string
+	level, progress int64
+	name            string
+}
+
+type checkpointStats struct {
+	users    map[User]bool
+	attempts int
+}
+
+func orderedCheckpoints[T any](stats map[levelCheckpoint]T) []levelCheckpoint {
+	keys := make([]levelCheckpoint, 0, len(stats))
+	for key := range stats {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b levelCheckpoint) int {
+		return cmp.Or(cmp.Compare(a.game, b.game), cmp.Compare(a.level, b.level), cmp.Compare(a.progress, b.progress),
+			cmp.Compare(checkpointOrder(a.name), checkpointOrder(b.name)), cmp.Compare(a.name, b.name))
+	})
+	return keys
+}
+
+func checkpointOrder(name string) int {
+	if name == "wave_start" {
+		return 0
+	}
+	return 1
 }
 
 type playerLevel struct {
-	tries, failed int
-	completed     bool
-	last          model.Event
+	tries, failed, completed int
+	last                     model.Event
 }
 
 type levelStats struct {
 	users, tries, failed, retries, completed, inactive, observed, pending int
+	completedAttempts                                                     int
 	timings                                                               []int64
 }
 
 func (d data) levels() Section {
 	levels := map[int64]*levelStats{}
 	players := map[User]map[int64]*playerLevel{}
+	reached := map[levelCheckpoint]*checkpointStats{}
+	unresolved := map[levelCheckpoint]int{}
 	for key, events := range d.sessions {
 		attempts := map[string]*levelAttempt{}
 		for _, e := range events {
@@ -38,6 +73,26 @@ func (d data) levels() Section {
 				if attempts[id] == nil {
 					attempts[id] = &levelAttempt{start: e}
 				}
+			case "level_progress", "level_event":
+				a := attempts[id]
+				name := str(e, "checkpoint")
+				if a == nil || a.end.EventName != "" || level(a.start) != l || name == "" {
+					continue
+				}
+				progress, valid := number(e, "progress")
+				node := levelCheckpoint{e.GameID, l, 0, name}
+				switch {
+				case is(e, "level_progress") && valid && progress > 0:
+					node.progress = progress
+					a.lastCheckpoint = node
+				case is(e, "level_event") && name == "battle_start":
+				default:
+					continue
+				}
+				if a.checkpoints == nil {
+					a.checkpoints = map[levelCheckpoint]bool{}
+				}
+				a.checkpoints[node] = true
 			case "level_complete", "level_fail":
 				a := attempts[id]
 				if a != nil && a.end.EventName == "" && level(a.start) == l {
@@ -61,6 +116,22 @@ func (d data) levels() Section {
 			}
 			p := players[key.User][l]
 			p.tries++
+			for node := range a.checkpoints {
+				stats := reached[node]
+				if stats == nil {
+					stats = &checkpointStats{users: map[User]bool{}}
+					reached[node] = stats
+				}
+				stats.attempts++
+				stats.users[key.User] = true
+			}
+			if a.end.EventName == "" {
+				node := a.lastCheckpoint
+				if node.name == "" {
+					node = levelCheckpoint{a.start.GameID, l, 0, ""}
+				}
+				unresolved[node]++
+			}
 			last := a.start
 			if a.end.EventName != "" {
 				last = a.end
@@ -68,7 +139,7 @@ func (d data) levels() Section {
 					p.failed++
 				}
 				if is(a.end, "level_complete") {
-					p.completed = true
+					p.completed++
 					levels[l].timings = append(levels[l].timings, duration(a.start, a.end))
 				}
 			}
@@ -91,7 +162,8 @@ func (d data) levels() Section {
 			s.tries += p.tries
 			s.failed += p.failed
 			s.retries += p.tries - 1
-			if p.completed {
+			s.completedAttempts += p.completed
+			if p.completed > 0 {
 				s.completed++
 			}
 			i := sort.Search(len(activity), func(i int) bool { return compare(activity[i], p.last) > 0 })
@@ -111,14 +183,32 @@ func (d data) levels() Section {
 		keys = append(keys, l)
 	}
 	slices.Sort(keys)
-	t := table("levels", "按关卡汇总", "关卡", "进入用户", "进入次数", "失败率", "重试率", "通关用户", "最终通关率",
-		"未观察到继续游戏", "待观察", "通关耗时样本", "平均毫秒", "P50 毫秒", "P90 毫秒", "P95 毫秒")
+	t := table("levels", "按关卡汇总", "关卡", "进入用户", "进入次数", "对局失败率", "重试率", "通关用户", "最终通关率",
+		"未观察到继续游戏", "待观察", "通关耗时样本", "平均毫秒", "P50 毫秒", "P90 毫秒", "P95 毫秒", "通关次数", "对局失败次数", "未观察到结算次数")
 	for _, l := range keys {
 		s := levels[l]
-		t.row(append([]any{l, s.users, s.tries, ratio(s.failed, s.tries), ratio(s.retries, s.tries), s.completed,
-			ratio(s.completed, s.users), ratio(s.inactive, s.observed), s.pending}, durations(s.timings)...)...)
+		row := append([]any{l, s.users, s.tries, ratio(s.failed, s.tries), ratio(s.retries, s.tries), s.completed,
+			ratio(s.completed, s.users), ratio(s.inactive, s.observed), s.pending}, durations(s.timings)...)
+		t.row(append(row, s.completedAttempts, s.failed, s.tries-s.completedAttempts-s.failed)...)
 	}
-	return Section{"levels", "关卡分析", []Table{t}}
+	progress := table("level_progress", "关内节点到达", "游戏", "关卡", "进度", "节点", "到达用户", "到达尝试")
+	for _, node := range orderedCheckpoints(reached) {
+		stats := reached[node]
+		var stage any
+		if node.progress > 0 {
+			stage = node.progress
+		}
+		progress.row(node.game, node.level, stage, node.name, len(stats.users), stats.attempts)
+	}
+	last := table("level_unresolved", "未观察到结算的尝试", "游戏", "关卡", "最后记录进度", "节点", "尝试次数")
+	for _, node := range orderedCheckpoints(unresolved) {
+		if node.name == "" {
+			last.row(node.game, node.level, nil, "无进度记录", unresolved[node])
+		} else {
+			last.row(node.game, node.level, node.progress, node.name, unresolved[node])
+		}
+	}
+	return Section{"levels", "关卡分析", []Table{t, progress, last}}
 }
 
 type exceptionCount struct {

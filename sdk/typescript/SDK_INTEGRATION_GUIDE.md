@@ -117,6 +117,15 @@ e.tutorialComplete('tutorial', 12000)
 const attempt = e.levelStart(1, 'level')
 e.levelFail(attempt, 'time_limit')
 const retry = e.levelRetry(attempt)             // 产生新的 attempt_id
+e.levelEvent(retry, 'battle_start')
+e.levelProgress(retry, 'wave_start', 2)
+e.levelEvent(retry, 'random_reward', {
+  progress: 2, rewardId: 'attack_speed',
+  customData: { offered_reward_ids: ['attack_speed', 'shield', 'heal'] },
+})
+e.levelEvent(retry, 'power_fire_start', { progress: 2 })
+e.levelEvent(retry, 'power_fire_end', { progress: 2, durationMs: 800, reason: 'released' })
+e.levelProgress(retry, 'wave_clear', 2)
 e.levelComplete(retry)
 
 // 预加载发起与 SDK 回调。切勿把未命中的预加载传给展示请求。

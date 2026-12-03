@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
 import { ElButton, ElDialog, ElTable, ElTableColumn } from 'element-plus'
 import Analytics, { type Trace } from './Analytics.vue'
 import FilterSelect from './FilterSelect.vue'
@@ -43,19 +43,27 @@ const dialog = ref(false)
 const busy = ref(false)
 const ready = ref<boolean>()
 const error = ref('')
-type Session = { id: string; game: string; user?: string }
+type Session = { id: string; game: string; user?: string; platform: string }
 const timeline = shallowRef<Session>()
-const filters = reactive({ game_id: '', event_name: '', anonymous_id: '', session_id: '', platform: '', from_local: '', to_local: '' })
+const filters = reactive({
+  game_id: [] as string[], event_name: [] as string[], anonymous_id: [] as string[],
+  session_id: [] as string[], platform: [] as string[], from_local: '', to_local: '',
+})
 const optionFields = [
   { key: 'event_name', label: '事件名' },
   { key: 'anonymous_id', label: '匿名用户' },
   { key: 'session_id', label: '会话' },
   { key: 'platform', label: '平台' },
 ] as const
+function addGameScope(query: URLSearchParams, games: string[]) {
+  if (!games.length) query.set('all_games', 'true')
+  for (const game of games) query.append('game_id', game)
+}
+
 const optionScope = computed(() => {
   const { game_id, from_local, to_local } = filters
   const query = new URLSearchParams({ from_local, to_local })
-  query.set(game_id ? 'game_id' : 'all_games', game_id || 'true')
+  addGameScope(query, game_id)
   return query.toString()
 })
 let applied = { ...filters }
@@ -84,11 +92,7 @@ async function request<T>(path: string): Promise<T> {
   return response.json()
 }
 
-watch(() => filters.game_id, () => {
-  for (const { key } of optionFields) filters[key] = ''
-})
-
-async function load(page = 1, apply = true, session?: Session) {
+async function load(page: number | 'last' = 1, apply = true, session?: Session) {
   if (busy.value) return
   busy.value = true
   error.value = ''
@@ -99,15 +103,16 @@ async function load(page = 1, apply = true, session?: Session) {
     try {
       if (!settings.value) {
         settings.value = await request<AdminConfig>('/api/v1/admin/config')
-        filters.game_id = settings.value.games[0] ?? ''
+        filters.game_id = settings.value.games.slice(0, 1)
       }
       const active = apply ? { ...filters } : applied
       const query = new URLSearchParams()
-      for (const [key, raw] of Object.entries(active)) {
-        const value = raw.trim()
-        if (value) query.set(key, value)
+      if (active.from_local) query.set('from_local', active.from_local)
+      if (active.to_local) query.set('to_local', active.to_local)
+      addGameScope(query, active.game_id)
+      for (const { key } of optionFields) {
+        for (const value of active[key]) query.append(key, value)
       }
-      if (!active.game_id) query.set('all_games', 'true')
       const nextSummary = await request<Summary>(`/api/v1/admin/summary?${query}`)
       query.delete('from_local')
       query.delete('to_local')
@@ -118,7 +123,7 @@ async function load(page = 1, apply = true, session?: Session) {
       if (session) {
         query.delete('all_games')
         query.set('game_id', session.game)
-        query.delete('event_name')
+        query.set('platform', session.platform)
         if (session.user) query.set('anonymous_id', session.user)
         else query.delete('anonymous_id')
         query.delete('session_id')
@@ -143,6 +148,13 @@ async function load(page = 1, apply = true, session?: Session) {
   }
 }
 
+function checkpointLabel(event: EventRow): string {
+  if (event.event_name !== 'level_progress' && event.event_name !== 'level_event') return '—'
+  const { checkpoint, progress, reward_id } = event.properties
+  return [checkpoint, typeof progress === 'number' ? `进度 ${progress}` : undefined, reward_id]
+    .filter(value => typeof value === 'string' && value.length > 0).join(' · ') || '—'
+}
+
 function inspect(event: EventRow) {
   details.value = event
   dialog.value = true
@@ -150,15 +162,14 @@ function inspect(event: EventRow) {
 
 async function inspectTrace(trace: Trace) {
   view.value = 'events'
-  filters.game_id = trace.game
-  await nextTick()
-  filters.event_name = ''
-  filters.platform = trace.platform
-  filters.anonymous_id = trace.user
-  filters.session_id = trace.session ?? ''
+  filters.game_id = [trace.game]
+  filters.event_name = []
+  filters.platform = [trace.platform]
+  filters.anonymous_id = [trace.user]
+  filters.session_id = trace.session ? [trace.session] : []
   filters.from_local = trace.from
   filters.to_local = trace.to
-  await load(1, true, trace.session ? { id: trace.session, game: trace.game, user: trace.user } : undefined)
+  await load(1, true, trace.session ? { id: trace.session, game: trace.game, user: trace.user, platform: trace.platform } : undefined)
 }
 
 onMounted(() => { void load() })
@@ -203,12 +214,10 @@ onMounted(() => { void load() })
     <section class="panel">
       <div class="panel-heading"><h2>筛选</h2><span>最近上报 {{ format(summary?.last_received_at) }}</span></div>
       <form class="filters" @submit.prevent="load()">
-        <label>游戏<select v-model="filters.game_id" :disabled="busy">
-          <option value="">全部</option>
-          <option v-for="game in settings?.games" :key="game">{{ game }}</option>
-        </select></label>
+        <FilterSelect id="event-game" label="游戏" v-model:selected="filters.game_id" :choices="settings?.games"
+          :disabled="busy || !settings" />
         <FilterSelect v-for="field in optionFields" :key="field.key" :id="`event-${field.key}`" :field="field.key"
-          :label="field.label" v-model="filters[field.key]" :scope="optionScope" :disabled="busy || !settings"
+          :label="field.label" v-model:selected="filters[field.key]" :scope="optionScope" :disabled="busy || !settings"
           @unauthorized="emit('unauthorized')" />
         <label class="date">起始时间（含）<input v-model="filters.from_local" type="datetime-local" step="1" required :disabled="busy"></label>
         <label class="date">结束时间（不含）<input v-model="filters.to_local" type="datetime-local" step="1" required :disabled="busy"></label>
@@ -227,7 +236,10 @@ onMounted(() => { void load() })
         <ElTableColumn prop="event_name" label="事件" min-width="155" show-overflow-tooltip />
         <ElTableColumn prop="anonymous_id" label="匿名用户" min-width="111" show-overflow-tooltip />
         <ElTableColumn label="会话" min-width="119">
-          <template #default="{ row }"><button class="link" type="button" :disabled="busy" :title="row.session_id" @click="load(1, false, { id: row.session_id, game: row.game_id })">{{ row.session_id }}</button></template>
+          <template #default="{ row }"><button class="link" type="button" :disabled="busy" :title="row.session_id" @click="load(1, false, { id: row.session_id, game: row.game_id, user: row.anonymous_id, platform: row.platform })">{{ row.session_id }}</button></template>
+        </ElTableColumn>
+        <ElTableColumn v-if="timeline" label="关内节点" min-width="165" show-overflow-tooltip>
+          <template #default="{ row }">{{ checkpointLabel(row as EventRow) }}</template>
         </ElTableColumn>
         <ElTableColumn v-if="timeline" prop="sequence" label="序号" width="75" />
         <ElTableColumn prop="game_version" label="版本" width="85" show-overflow-tooltip />
@@ -237,8 +249,10 @@ onMounted(() => { void load() })
       </ElTable>
       <div class="pagination">
         <span>第 {{ results?.page ?? 1 }} 页</span>
+        <ElButton :disabled="busy || !results || results.page <= 1" @click="load(1, false, timeline)">首页</ElButton>
         <ElButton :disabled="busy || !results || results.page <= 1" @click="load((results?.page ?? 1) - 1, false, timeline)">上一页</ElButton>
         <ElButton :disabled="busy || !results?.has_more" @click="load((results?.page ?? 1) + 1, false, timeline)">下一页</ElButton>
+        <ElButton :disabled="busy || !results?.has_more" @click="load('last', false, timeline)">最后一页</ElButton>
       </div>
     </section>
     <ElDialog v-model="dialog" title="事件属性" width="min(560px, 92vw)" append-to-body>

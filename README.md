@@ -176,7 +176,7 @@ Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8080/api/v1/events/batch' 
 
 成功响应为 `{"accepted":1,"duplicates":0}`。同一游戏内相同 `event_id` 计为重复成功。协议字段全部必填，版本为 1，属性必须为对象（允许 `{}`），时间必须为 RFC3339，范围从 2000-01-01 UTC 至服务当前时间后 5 分钟。格式错误、环境错误或条数超限返回 400，整批写入前完成验证。请求体过大返回 413，过载返回 429，数据库失败或写入结果不确定返回 503。收到 429 或 503 时使用相同的事件 ID 重试整批。
 
-查询必须提供 `game_id`，可选 `event_name`、`anonymous_id`、`session_id`、`platform`。传入 `from` 和 `to` 时必须成对提供 RFC3339 时间，也可用 `from_local` 和 `to_local` 提供统计时区的本地日期时间（如 `2026-12-01T15:30`）。查询范围为 `[from, to)`，省略时默认统计时区的当日。事件列表按事件时间降序，会话时间线按 `sequence` 升序。分页参数为 `page`（1–10000）和 `page_size`（1–100，默认 50），响应的 `has_more` 表示能否继续翻页。
+事件列表和汇总查询须提供 `game_id` 或 `all_games=true`，可选 `event_name`、`anonymous_id`、`session_id`、`platform`。同一参数可重复传入多个值，匹配其中任意一个，不同参数同时生效。传入 `from` 和 `to` 时必须成对提供 RFC3339 时间，也可用 `from_local` 和 `to_local` 提供统计时区的本地日期时间（如 `2026-12-01T15:30`）。查询范围为 `[from, to)`，省略时默认统计时区的当日。事件列表按事件时间降序，会话时间线按 `sequence` 升序。两者均支持传 `page=last` 跳到最后一个可访问页。分页参数为 `page`（1–10000）和 `page_size`（1–100，默认 50），响应的 `has_more` 表示能否继续翻页。
 
 看板的下拉选项由 `GET /api/v1/admin/filter-values` 返回。传入游戏、时间范围和 `field`（`event_name`、`anonymous_id`、`session_id`、`platform` 或 `game_version`），可用 `search` 按内容查找，单次最多返回 100 个不同值。运营分析下拉框使用统计时区的 `date_from` 和 `date_to`，两个日期均包含。选择游戏「全部」时，事件、汇总和下拉选项接口使用 `all_games=true` 代替 `game_id`，查询当前环境所有获准的游戏。汇总按游戏分别去重匿名用户和会话。会话时间线仍要求 `game_id`。
 

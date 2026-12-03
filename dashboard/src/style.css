@@ -49,6 +49,9 @@ main { padding: 28px 0 36px; }
 .filters .el-select { width: 100%; --el-border-color: #cdd8e0; --el-border-radius-base: 6px; }
 .filters .el-select__wrapper { min-height: 34px; }
 .filters .el-select__caret { color: #40546a; }
+.filter-checkbox-menu .el-select-dropdown.is-multiple .el-select-dropdown__item.is-selected::after { display: none; }
+.filter-option-checkbox { display: inline-grid; place-items: center; width: 14px; height: 14px; margin-right: 7px; border: 1px solid #75899b; border-radius: 3px; vertical-align: middle; line-height: 1; }
+.filter-checkbox-menu .is-selected .filter-option-checkbox { color: white; border-color: #14675d; background: #14675d; }
 
 .login-screen { min-height: 100vh; display: grid; place-items: center; }
 .login-panel {
@@ -87,7 +90,7 @@ main { padding: 28px 0 36px; }
 .events .el-table .el-table__cell { padding: 7px 0; }
 .link { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: #14675d; background: none; border: none; padding: 0; font: inherit; cursor: pointer; }
 .link:hover { text-decoration: underline; }
-.pagination { justify-content: flex-end; gap: 9px; padding-top: 13px; }
+.pagination { justify-content: flex-end; flex-wrap: wrap; gap: 9px; padding-top: 13px; }
 .pagination .el-button + .el-button { margin-left: 0; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 55vh; overflow: auto; background: #f2f6f8; padding: 12px; border-radius: 6px; }
 @media (max-width: 900px) {

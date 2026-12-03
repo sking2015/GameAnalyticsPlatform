@@ -140,20 +140,22 @@ func (s *Store) Insert(ctx context.Context, events []model.Event) (Receipt, erro
 }
 
 type Filter struct {
-	Game, Name, User, Session string
-	Platform                  string
-	Games                     []string
-	From, To                  time.Time
+	Game                                     string
+	Games, Names, Users, Sessions, Platforms []string
+	From, To                                 time.Time
 }
 
 func (f Filter) match() bson.M {
 	query := bson.M{"game_id": f.Game, "timestamp": bson.M{"$gte": f.From, "$lt": f.To}}
-	if len(f.Games) > 0 {
-		query["game_id"] = bson.M{"$in": f.Games}
-	}
-	for key, value := range map[string]string{"event_name": f.Name, "anonymous_id": f.User, "session_id": f.Session, "platform": f.Platform} {
-		if value != "" {
-			query[key] = value
+	for key, values := range map[string][]string{
+		"game_id": f.Games, "event_name": f.Names, "anonymous_id": f.Users, "session_id": f.Sessions, "platform": f.Platforms,
+	} {
+		switch len(values) {
+		case 0:
+		case 1:
+			query[key] = values[0]
+		default:
+			query[key] = bson.M{"$in": values}
 		}
 	}
 	return query
@@ -167,7 +169,7 @@ type Summary struct {
 }
 
 func (s *Store) FilterValues(ctx context.Context, f Filter, field, search string) ([]string, error) {
-	f.Name, f.User, f.Session, f.Platform = "", "", "", ""
+	f.Names, f.Users, f.Sessions, f.Platforms = nil, nil, nil, nil
 	match := f.match()
 	if search != "" {
 		match[field] = bson.Regex{Pattern: regexp.QuoteMeta(search), Options: "i"}
@@ -224,6 +226,10 @@ func (s *Store) Summary(ctx context.Context, f Filter) (Summary, error) {
 		return Summary{}, err
 	}
 	return results[0], nil
+}
+
+func (s *Store) EventCount(ctx context.Context, f Filter, limit int64) (int64, error) {
+	return s.events.CountDocuments(ctx, f.match(), options.Count().SetLimit(limit))
 }
 
 func (s *Store) List(ctx context.Context, f Filter, page, size int, timeline bool) ([]model.Event, bool, error) {

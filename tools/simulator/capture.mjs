@@ -100,7 +100,7 @@ export async function captureDashboard(options) {
         dates[index].value = value;
         dates[index].dispatchEvent(new Event("input", { bubbles: true }));
       }
-      document.querySelector(".filters button").click();
+      document.querySelector(".filters .form-action button").click();
     })()`)
     // The integration fixture uses Asia/Manila (UTC+8).
     const local = utc => new Date(Date.parse(utc) + 8 * 3600000).toISOString().slice(0, 19)
@@ -115,18 +115,35 @@ export async function captureDashboard(options) {
       && [...document.querySelectorAll('.el-table__body tbody tr')].every(row => row.cells[2].textContent.trim() === 'tiktok')`))
     const screenshot = await rpc('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
     await writeFile(path.join(run, `dashboard-${counts[0]}.png`), Buffer.from(screenshot.data, 'base64'))
-    assert.deepEqual(await evaluate(`(() => {
-      const option = document.querySelector('.filters select option:first-child')
-      return [option.textContent, option.value]
-    })()`), ['全部', ''])
-    await evaluate(`(() => {
-      const game = document.querySelector(".filters select");
-      game.value = "";
-      game.dispatchEvent(new Event("change", { bubbles: true }));
-      document.querySelector(".filters button").click();
-    })()`)
-    await poll(() => evaluate('!document.querySelector(".filters button:disabled")'), 'all-games request did not finish')
-    assert.deepEqual(await cards(), counts)
+    const option = (label, id) => `[...document.querySelectorAll('[role="option"]')].find(
+      node => node.getClientRects().length
+        && node.closest('[role="listbox"]')?.id === document.getElementById(${JSON.stringify(id)})?.getAttribute('aria-controls')
+        && node.querySelector('.filter-option-label')?.textContent.trim() === ${JSON.stringify(label)})`
+    async function click(expression) {
+      const point = await evaluate(`(() => {
+        const node = ${expression}
+        node.scrollIntoView({ block: 'nearest' })
+        const { x, y, width, height } = node.getBoundingClientRect()
+        return { x: x + width / 2, y: y + height / 2 }
+      })()`)
+      await rpc('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point })
+      await rpc('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point })
+    }
+    async function choose(id, label, checked) {
+      const input = `document.getElementById(${JSON.stringify(id)})`
+      if (!await evaluate(`${input}.getAttribute('aria-expanded') === 'true'`)) {
+        await click(`${input}.closest('.el-select').querySelector('.el-select__wrapper')`)
+      }
+      const matching = option(label, id)
+      await poll(() => evaluate(`!!(${matching})`), `dropdown option ${label} did not load`)
+      if (checked !== undefined) {
+        await evaluate(`(${matching}).click()`)
+        await poll(() => evaluate(`(${matching})?.getAttribute('aria-selected') === '${checked}'`),
+          `dropdown option ${label} did not update`)
+      }
+    }
+    const closeDropdown = () => click('document.querySelector(".panel .panel-heading h2")')
+    const apply = () => evaluate('document.querySelector(".filters .form-action button").click()')
     await evaluate('document.querySelector(".el-table__body tbody tr td:last-child button").click()')
     await poll(() => evaluate('!!document.querySelector(".el-dialog pre")'), 'property dialog failed to render')
     assert.match(await evaluate('document.querySelector(".el-dialog pre").textContent'), /^\{/)
@@ -134,48 +151,29 @@ export async function captureDashboard(options) {
     await poll(() => evaluate('!document.querySelector(".el-overlay")?.getClientRects().length'), 'property dialog failed to close')
     await evaluate('document.querySelector(".el-table__body tbody tr td:nth-child(6) button").click()')
     await poll(() => evaluate('document.querySelector(".events h2").textContent === "会话时间线"'), 'session timeline failed to render')
-    const sequence = await evaluate('[...document.querySelectorAll(".el-table__body tbody tr td:nth-child(7)")].map(node => Number(node.textContent))')
+    const sequence = await evaluate('[...document.querySelectorAll(".el-table__body tbody tr td:nth-child(8)")].map(node => Number(node.textContent))')
     assert.deepEqual(sequence, counts[0] === 10 ? [1, 2, 3] : [1, 2, 3, 4])
-    const option = value => `[...document.querySelectorAll('[role="option"]')].find(
-        node => node.getClientRects().length && node.textContent.trim() === ${JSON.stringify(value)})`
-    async function clickArrow(index) {
-      const point = await evaluate(`(() => {
-        const { x, y, width, height } = document.querySelectorAll('.filter-choice .el-select__caret')[${index}].getBoundingClientRect();
-        return { x: x + width / 2, y: y + height / 2 };
-      })()`)
-      await poll(() => evaluate(
-        `document.querySelectorAll('.filter-choice .el-select__caret')[${index}].contains(document.elementFromPoint(${point.x}, ${point.y}))`,
-      ), `dropdown arrow ${index} is covered`)
-      await rpc('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point })
-      await rpc('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point })
-      try {
-        await poll(() => evaluate(`!!(${option('全部')})`), 'the dropdown did not open with an All option')
-      } catch {
-        const details = await evaluate(`(() => ({
-          target: document.elementFromPoint(${point.x}, ${point.y})?.outerHTML.slice(0, 200),
-          expanded: [...document.querySelectorAll('.filter-choice [role="combobox"]')].map(node => node.getAttribute('aria-expanded')),
-          options: [...document.querySelectorAll('[role="option"]')].filter(node => node.getClientRects().length).map(node => node.textContent.trim())
-        }))()`)
-        throw new Error(`Dropdown ${index} failed to open with an All option: ${JSON.stringify(details)}`)
-      }
-    }
-    for (const [index, value] of [[1, 'player-002'], [2, 'session-003'], [3, 'tiktok'], [0, 'app_boot']]) {
-      await clickArrow(index)
-      const matching = option(value)
-      await poll(() => evaluate(`!!(${matching})`), `dropdown option ${value} did not load`)
-      if (index === 0 || index === 3) await evaluate(`(${matching}).click()`)
-      else await evaluate('document.querySelector(".panel-heading").click()')
-    }
-    await evaluate('document.querySelector(".filters button").click()')
-    await poll(async () => (await cards())[0] === 3, 'event filter failed to update the dashboard')
-    assert.deepEqual(await cards(), [3, 2, 3])
+    await choose('event-anonymous_id', 'player-002')
+    await closeDropdown()
+    await choose('event-session_id', 'session-003')
+    await closeDropdown()
+    await choose('event-platform', 'tiktok', true)
+    await closeDropdown()
+    await choose('event-event_name', 'level_start', true)
+    await choose('event-event_name', 'level_complete', true)
+    await closeDropdown()
+    await apply()
+    await poll(async () => (await cards())[0] === 3, 'event multiselect failed to update the dashboard')
+    assert.deepEqual(await cards(), [3, 2, 2])
     const names = await evaluate('[...document.querySelectorAll(".el-table__body tbody tr td:nth-child(4)")].map(node => node.textContent)')
-    assert.deepEqual(names, ['app_boot', 'app_boot', 'app_boot'])
+    assert.deepEqual(names, ['level_start', 'level_complete', 'level_start'])
     await setRange(local(range.get('from')), local(new Date(Date.parse(range.get('from')) + 6000).toISOString()))
-    await poll(async () => (await cards())[0] === 1, 'datetime selection failed to narrow the dashboard')
-    assert.deepEqual(await cards(), [1, 1, 1])
-    await clickArrow(0)
-    await evaluate(`(${option('全部')}).click(); document.querySelector(".filters button").click()`)
+    await poll(async () => (await cards())[0] === 2, 'datetime selection failed to narrow the dashboard')
+    assert.deepEqual(await cards(), [2, 1, 1])
+    await choose('event-event_name', 'level_start', false)
+    await choose('event-event_name', 'level_complete', false)
+    await closeDropdown()
+    await apply()
     await poll(async () => (await cards())[0] === 4, 'clearing the filter failed to restore all matching events')
     await evaluate('document.querySelector(".status button").click()')
     await poll(() => evaluate('location.pathname === "/login" && !!document.querySelector(".login-panel")'), 'logout did not return to login')
