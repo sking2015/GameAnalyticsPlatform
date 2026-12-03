@@ -1,10 +1,10 @@
-# GameAnalyticsSDK v1.0.0 接入指南
+# GameAnalyticsSDK v1.1.0 接入指南
 
 SDK 将客户端可观测事件批量发送到 `POST /api/v1/events/batch`。字段、事件触发条件及统计口径见 [事件字典](../../EVENT_DICTIONARY.md)、[指标定义](../../METRICS_DEFINITION.md)。服务端上报协议、错误码及正文示例见 [客户端协议](../../CLIENT_INTEGRATION_GUIDE.md)。
 
 ## 安装与初始化
 
-解压发布包，把 `src/` 复制到 Cocos Creator 2.4.x 工程的 `assets/scripts/GameAnalyticsSDK/src/`，保留文件结构。从 `src/index` 导入。浏览器预览若使用可选的 Fetch 适配器，把 `adapters/browser.ts` 复制到同级 `adapters/`。游戏构建直接编译这些 TypeScript 文件。
+解压发布包，把 `src/` 复制到 Cocos Creator 2.4.x 工程的 `assets/scripts/GameAnalyticsSDK/src/`，保留文件结构。从 `src/index` 导入。浏览器预览若使用可选的 Fetch 适配器，把 `adapters/browser.ts` 复制到同级 `adapters/`。游戏构建直接编译这些 TypeScript 文件。已接入 v1.0.0 的工程可以替换整套 SDK 源码，并在相应玩法回调中调用新增的 `levelProgress()` 和 `levelEvent()`。
 
 在启动入口创建一个实例，并将其传给各业务模块。尽可能在首个可执行的游戏入口记录 `boot`，使首屏之前的可观测阶段进入统计。构建模板和首场景应共享实例与生命周期订阅，避免重复初始化或重复记录 `app_boot`。各构建注入对应环境的地址、游戏 ID、平台、版本和上报 token。
 

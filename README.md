@@ -86,7 +86,7 @@ node tools/simulator/m2.mjs --mode random --date 2026-11-21 --users 100 --versio
 
 ## M3.1 客户端 SDK
 
-下载 [GameAnalyticsSDK v1.0.0 源码包](sdk/typescript/release/GameAnalyticsSDK-v1.0.0.zip)，将其中的 `src/` 复制到游戏工程。浏览器预览可选用随包提供的浏览器适配器，TikTok 小游戏使用由游戏工程提供的宿主适配器。初始化、全部标准事件示例与联调步骤见 [SDK 接入指南](sdk/typescript/SDK_INTEGRATION_GUIDE.md)。
+将 `sdk/typescript/src/` 复制到游戏工程。使用本地打包的 SDK 时，发布包位于 `sdk/typescript/release/`，解压后复制其中的 `src/`。浏览器预览可选用随包提供的浏览器适配器，TikTok 小游戏使用由游戏工程提供的宿主适配器。初始化、全部标准事件示例与联调步骤见 [SDK 接入指南](sdk/typescript/SDK_INTEGRATION_GUIDE.md)。
 
 在 `sdk/typescript` 中执行 `npm ci`、`npm run check` 和 `npm test` 可复现编译及单元测试。为 `npm run test:integration` 提供指向构建后 Go 服务和本地 `mongod` 的 `M1_ANALYTICS`、`M1_MONGOD` 环境变量，测试会启动独立实例和数据库。实际结果见 [SDK 验收报告](sdk/typescript/SDK_ACCEPTANCE_REPORT.md)。
 

@@ -1,6 +1,7 @@
 /.local/
 /dashboard/node_modules/
 /dashboard/dist/
+/sdk/typescript/release/
 /docs/m1/
 *.exe
 # Runtime YAML and named variants can hold credentials.
