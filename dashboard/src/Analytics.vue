@@ -20,6 +20,7 @@ const sections = [
   { id: 'exceptions', title: '异常分析' },
   { id: 'ads', title: '广告分析' },
   { id: 'retention', title: '用户留存' },
+  { id: 'revisit', title: '复访分析' },
 ]
 const filters = reactive({ date_from: '', date_to: '', game_id: props.games[0] ?? '', game_version: '', platform: '' })
 let appliedFilters = { ...filters }
@@ -102,7 +103,7 @@ function openSection(id: string) {
 function inspect(row: Cell[], bySession: boolean) {
   if (!report.value) return
   emit('trace', {
-    game: String(row[1]), user: String(row[2]), session: bySession ? String(row[3]) : undefined, platform: String(row[9]),
+    game: String(row[1]), user: String(row[2]), session: bySession ? String(row[3]) : undefined, platform: String(row[row.length - 1]),
     from: report.value.from.slice(0, 19), to: report.value.to.slice(0, 19),
   })
 }
@@ -140,6 +141,7 @@ onUnmounted(() => request?.abort())
     <p v-if="busy" class="analytics-note" role="status">正在查询当前分析页…</p>
     <p v-if="selected === 'startup' && report" class="analytics-note">此处统计客户端可观测启动，平台在客户端代码运行前的失败未被采集。</p>
     <p v-if="selected === 'ads' && report" class="analytics-note">展示指标使用 SDK 调用结果。平台有效展示、广告收入和 eCPM 未导入。</p>
+    <p v-if="selected === 'revisit' && report" class="analytics-note">独立用户按匿名安装 ID 统计。发奖金额为客户端可观测金额，服务端完整发奖账本未接入。上报调用不代表平台确认，平台奖励曝光次数不可观测。</p>
     <template v-if="section">
       <section v-for="item in section.tables" :key="item.id" class="panel analytics-table">
         <div class="panel-heading"><h2>{{ item.title }}</h2></div>

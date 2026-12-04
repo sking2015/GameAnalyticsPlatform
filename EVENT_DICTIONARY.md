@@ -82,3 +82,34 @@ Capybara 的 `progress` 是波次号，同一波的 `wave_start` 和 `wave_clear
 | `runtime_error`、`network_error` | error_code | stage、sanitized_message（字符串） | 运行时或网络异常。消息须先去除凭证和个人信息 |
 
 触发时机、上报重试及 Cocos Creator 2.4.x 代码示例见 [客户端接入指南](CLIENT_INTEGRATION_GUIDE.md)。真实项目中的回调与桥接方式由 M3 真机验证。
+
+## TikTok 复访奖励 V1
+
+复用公共协议和 `schema_version: 1`。以下必填属性属于客户端业务契约，沿用通用自定义属性的写入校验。旧版侧边栏和桌面快捷方式事件继续使用原协议。
+
+| 属性 | 类型 | 含义 |
+| --- | --- | --- |
+| `campaign` | 字符串 | 本版固定为 `revisit_v1` |
+| `revisit_trace_id` | 非空字符串 | 一次奖励业务尝试的关联 ID。同一游戏、平台、安装和奖励场景内，每次新尝试用新 ID。同一次尝试的查询、发奖和上报沿用 ID，跨会话续接也沿用 ID。能确认对应入口时，入口可携带该 ID |
+| `reward_scene` | 枚举字符串 | `REVISIT_EDUCATION` 或 `ADD_TO_DESKTOP` |
+| `scene` | 字符串或非负整数 | TikTok 原始进入场景。数值场景建议转为字符串并保留原值 |
+| `launch_source` | 枚举字符串 | `sidebar`、`shortcut`、`scan_qrcode`、`direct` 或 `unknown`。无法识别时可省略 |
+| `reward_amount` | 非负整数 | 服务端首次发奖成功响应中的实际钻石数量，当前两种奖励均为 20 |
+| `eligible` | 布尔值 | 成功查询返回的资格。查询失败时可省略 |
+| `result` | 枚举字符串 | `success` 或 `failure` |
+| `error_code` | 字符串 | 稳定的脱敏错误码 |
+| `duration_ms` | 非负整数 | 当前操作耗时，单位毫秒 |
+| `stage` | 字符串 | 异常发生阶段，推荐 `query`、`grant`、`report` |
+
+每个复访事件都携带 `campaign`。奖励业务事件还携带 `revisit_trace_id` 和 `reward_scene`，可附带 `duration_ms`。
+
+| 事件 | 其他必填属性 | 触发时机 |
+| --- | --- | --- |
+| `revisit_entry` | 可识别时填 `scene`、`launch_source` | 确认一次真实外部进入时记录一次。普通前后台切换沿用会话事件 |
+| `revisit_reward_query` | `result`，成功时 `eligible`，失败时 `stage`、`error_code` | 每次资格查询返回成功、失败或超时时记录。成功无资格填 `eligible: false` |
+| `revisit_reward_eligible` | `eligible: true` | 观测到本次尝试获得资格时记录 |
+| `revisit_reward_granted` | `reward_amount` | 客户端收到服务端首次发奖成功结果时记录 |
+| `revisit_reward_duplicate` | — | 服务端返回 `already_granted` 时记录，表示已有领取记录 |
+| `revisit_reward_grant_failed` | `stage`、`error_code` | 发奖请求失败或客户端观测到超时时记录 |
+| `revisit_reward_report_invoked` | — | TikTok 平台 API 已调用且未同步抛错时记录，调用计数只反映客户端观测 |
+| `revisit_reward_report_failed` | `stage`、`error_code` | 平台上报发生同步异常或可观测的异步失败时记录 |

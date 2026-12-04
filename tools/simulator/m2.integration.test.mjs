@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
-import { captureAnalytics } from './capture.mjs'
+import { captureAnalytics, captureRevisit } from './capture.mjs'
 import { sendBatch } from './fixture.mjs'
 import { capacityEvents, recentDate } from './m2-fixture.mjs'
 
@@ -72,10 +72,10 @@ ingest:
 `
   writeFileSync(path.join(run, 'config.yaml'), settings)
   const processes = []
-  function launch(executable, args, name) {
+  function launch(executable, args, name, childEnv = env) {
     const fd = openSync(path.join(run, name + '.log'), 'a')
     try {
-      const child = spawn(path.resolve(executable), args, { cwd: run, env, windowsHide: true, stdio: ['ignore', fd, fd] })
+      const child = spawn(path.resolve(executable), args, { cwd: run, env: childEnv, windowsHide: true, stdio: ['ignore', fd, fd] })
       child.on('error', error => t.diagnostic(String(error)))
       processes.push(child)
       return child
@@ -91,13 +91,16 @@ ingest:
   })))
   const mongo = launch(process.env.M1_MONGOD, ['--bind_ip', '127.0.0.1', '--port', String(mongoPort), '--dbpath', data], 'mongo')
   const api = launch(process.env.M1_ANALYTICS, [], 'analytics')
-  let ready
-  for (let i = 0; i < 70; i++) {
-    ready = await fetch(base + '/health/ready', { signal: AbortSignal.timeout(2000) }).catch(() => undefined)
-    if (ready?.ok) break
-    await delay(150)
+  async function waitReady(target, headers = {}) {
+    let ready
+    for (let i = 0; i < 70; i++) {
+      ready = await fetch(target + '/health/ready', { headers, signal: AbortSignal.timeout(2000) }).catch(() => undefined)
+      if (ready?.ok) return
+      await delay(150)
+    }
+    assert.equal(ready?.status, 200, 'analytics did not become ready')
   }
-  assert.equal(ready?.status, 200, 'analytics did not become ready')
+  await waitReady(base)
   const login = await fetch(base + '/api/v1/admin/auth/login', { method: 'POST',
     headers: { Origin: base, 'Content-Type': 'application/json' }, body: JSON.stringify(credentials) })
   assert.equal(login.status, 204)
@@ -117,7 +120,7 @@ ingest:
   const fixedDate = recentDate(zone, 12)
   const expectedTables = ['overview', 'launch', 'launch_groups', 'stages', 'funnel', 'levels', 'level_progress', 'level_unresolved', 'exception_types',
     'exception_devices', 'exception_trace', 'ads_totals', 'first_ad_levels', 'ad_waits', 'ad_placements',
-    'ad_rewards', 'retention', 'entry_events']
+    'ad_rewards', 'retention', 'entry_events', 'revisit_channels', 'revisit_daily', 'revisit_rewards', 'revisit_exceptions', 'revisit_exception_trace']
   const retentionRow = (report, dimension, group) => reportTable(report, 'retention').find(row => row[1] === dimension && row[2] === group)
 
   await t.test('fixed fixture, reporting indicators, out-of-order and delayed HTTP delivery', async () => {
@@ -285,6 +288,8 @@ ingest:
       ['edge-game', 1, 2, 'wave_clear', 1, 1],
     ])
     assert.deepEqual(reportTable(linked, 'level_unresolved'), [['edge-game', 1, 2, 'wave_clear', 1]])
+    const levelsPage = await report('edge-game', nextDate, { section: 'levels', game_version: 'edge', platform: 'tiktok' })
+    assert.deepEqual(levelsPage.sections, linked.sections.filter(section => section.id === 'levels'))
   })
 
   await t.test('multi-day deduplication, version and platform filters, and cross-game isolation', async () => {
@@ -362,12 +367,118 @@ ingest:
     const after = await resources(api, mongo)
     timings.sort((a, b) => a - b)
     assert.deepEqual(random.sections.flatMap(section => section.tables.map(table => table.id)), expectedTables)
-    assert.ok(random.sections.every(section => section.tables.some(table => table.rows.length)))
+    const existing = random.sections.filter(section => section.id !== 'revisit')
+    assert.equal(existing.length, 7)
+    assert.ok(existing.every(section => section.tables.some(table => table.rows.length)))
     const metrics = { writes, queries: timings.length, p50_ms: +timings[9].toFixed(1), p95_ms: +timings[18].toFixed(1),
       max_ms: +timings.at(-1).toFixed(1), before, after }
     t.diagnostic(JSON.stringify(metrics))
     writeFileSync(path.join(run, 'performance.json'), JSON.stringify(metrics, null, 2))
     if (process.env.M1_BROWSER) await captureAnalytics({ base, credentials, run, port: await freePort(), game: 'random-game', date })
+  })
+
+  await t.test('revisit protocol, reports, filters, environment isolation and trace links', async () => {
+    const date = recentDate(zone, 8)
+    const nextDate = plusDays(date, 1)
+    const scene = 'REVISIT_EDUCATION'
+    const desktop = 'ADD_TO_DESKTOP'
+    const events = []
+    function event(name, properties, { user = 'revisit-a', trace = 'attempt-1', reward = scene,
+      day = date, platform = 'tiktok', version = '2.0.0' } = {}) {
+      const sequence = events.length + 1
+      const entry = name === 'revisit_entry'
+      const revisit = name.startsWith('revisit_')
+      events.push({ event_id: `revisit-${sequence}`, event_name: name, anonymous_id: user,
+        session_id: `revisit-${user}`, sequence, elapsed_ms: sequence * 100, schema_version: 1,
+        timestamp: new Date(Date.parse(`${day}T00:00:00+08:00`) + sequence * 100).toISOString(),
+        game_version: version, platform, properties: revisit ? { campaign: 'revisit_v1',
+          ...(entry ? {} : { revisit_trace_id: trace, reward_scene: reward }), ...properties } : properties })
+    }
+    event('revisit_entry', { launch_source: 'sidebar', scene: 'sidebar-raw' })
+    event('revisit_entry', { launch_source: 'sidebar', scene: 'sidebar-raw' })
+    event('revisit_entry', { launch_source: 'shortcut', scene: 2020 })
+    event('revisit_entry', { launch_source: 'scan_qrcode', scene: 'qr-raw' }, { user: 'revisit-b' })
+    event('revisit_entry', { launch_source: 'unrecognized', scene: 'raw-other' })
+    event('revisit_entry', { launch_source: 'sidebar', scene: 'sidebar-raw' }, { day: nextDate })
+    event('sidebar_click', { source: 'sidebar' })
+    event('shortcut_click', { source: 'shortcut' })
+    event('session_show', { launch_source: 'sidebar' })
+    for (let i = 0; i < 2; i++) event('revisit_reward_query', { result: 'success', eligible: true })
+    event('revisit_reward_eligible', { eligible: true })
+    event('revisit_reward_granted', { reward_amount: 20 })
+    event('revisit_reward_report_invoked', {})
+    event('revisit_reward_duplicate', { reward_amount: 20 }, { trace: 'attempt-2' })
+    event('revisit_reward_eligible', { eligible: true }, { trace: 'attempt-2' })
+    event('revisit_reward_eligible', { eligible: true }, { user: 'revisit-b' })
+    event('revisit_reward_grant_failed', { stage: 'grant', error_code: 'TIMEOUT' }, { user: 'revisit-b' })
+    event('revisit_reward_report_failed', { stage: 'report', error_code: 'SDK_ERROR' })
+    event('revisit_reward_query', { stage: 'query', error_code: 'UNAVAILABLE', result: 'failure' })
+    event('revisit_reward_query', { result: 'success', eligible: false }, { trace: 'attempt-3' })
+    event('revisit_reward_query', { result: 'success', eligible: true }, { reward: desktop })
+    event('revisit_reward_eligible', { eligible: true }, { reward: desktop })
+    event('revisit_reward_granted', { reward_amount: 20 }, { reward: desktop })
+    event('revisit_reward_query', { result: 'success', eligible: false }, { reward: desktop, version: '2.1.0' })
+    event('revisit_entry', { launch_source: 'shortcut', scene: 2020 }, { platform: 'web' })
+
+    const batch = { game_id: 'edge-game', environment: 'test', events: events.toReversed() }
+    for (const receipt of [{ accepted: events.length, duplicates: 0 }, { accepted: 0, duplicates: events.length }]) {
+      const response = await sendBatch(base, batch, token)
+      assert.equal(response.status, 200, await response.clone().text())
+      assert.deepEqual(await response.json(), receipt)
+    }
+    const scope = { section: 'revisit', game_version: '2.0.0', platform: 'tiktok' }
+    const page = await report('edge-game', date, scope)
+    assert.deepEqual(page.sections.map(section => section.id), ['revisit'])
+    assert.deepEqual(reportTable(page, 'revisit_channels'), [
+      ['scan_qrcode', 'qr-raw', 1, 1], ['shortcut', '2020', 1, 1], ['sidebar', 'sidebar-raw', 2, 1], ['unknown', 'raw-other', 1, 1],
+    ])
+    assert.deepEqual(reportTable(page, 'revisit_rewards'), [
+      [desktop, 1, 0, 1, 1, 1, 1, 0, 0, 0, 0, 20, 1, 1, 0, 0, rate(1, 1)],
+      [scene, 4, 1, 3, 2, 1, 1, 1, 1, 1, 1, 20, 3, 1, 1, 1, rate(1, 2)],
+    ])
+    assert.deepEqual(reportTable(page, 'revisit_exceptions'), [
+      ['grant', 'TIMEOUT', scene, '2.0.0', 1, 1], ['query', 'UNAVAILABLE', scene, '2.0.0', 1, 1], ['report', 'SDK_ERROR', scene, '2.0.0', 1, 1],
+    ])
+    const full = await report('edge-game', date, { game_version: scope.game_version, platform: scope.platform })
+    assert.deepEqual(page.sections, full.sections.filter(section => section.id === 'revisit'))
+    assert.deepEqual(reportTable(full, 'entry_events').filter(row => row[1]), [['shortcut_click', 1, 1], ['sidebar_click', 1, 1]])
+    const span = await report('edge-game', date, scope, nextDate)
+    assert.deepEqual(reportTable(span, 'revisit_daily'), [
+      ...reportTable(page, 'revisit_channels').map(row => [date, ...row]), [nextDate, 'sidebar', 'sidebar-raw', 1, 1],
+    ])
+    assert.deepEqual(reportTable(span, 'revisit_channels').find(row => row[0] === 'sidebar'), ['sidebar', 'sidebar-raw', 3, 1])
+    assert.deepEqual(reportTable(await report('edge-game', date, { ...scope, platform: 'web' }), 'revisit_channels'), [['shortcut', '2020', 1, 1]])
+    const version = await report('edge-game', date, { ...scope, game_version: '2.1.0' })
+    assert.deepEqual(reportTable(version, 'revisit_rewards'), [[desktop, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, rate(0, 0)]])
+    assert.ok((await report('mirror-game', date, scope)).sections[0].tables.every(table => table.rows.length === 0))
+    const trace = reportTable(page, 'revisit_exception_trace')[0]
+    const traceParams = new URLSearchParams({ game_id: trace[1], anonymous_id: trace[2], platform: trace.at(-1), from: page.from, to: page.to })
+    for (const endpoint of ['events', `sessions/${encodeURIComponent(trace[3])}/events`]) {
+      const response = await fetch(`${base}/api/v1/admin/${endpoint}?${traceParams}`, { headers })
+      assert.equal(response.status, 200)
+      assert.ok((await response.json()).items.some(item => item.event_name === trace[4] && item.properties.revisit_trace_id === trace[9]))
+    }
+
+    const prod = `http://127.0.0.1:${await freePort()}`
+    launch(process.env.M1_ANALYTICS, [], 'production', { ...env, ANALYTICS_ADDR: new URL(prod).host,
+      ANALYTICS_ENV: 'production', ANALYTICS_DB: 'game_analytics_m2_production' })
+    const proxyHeaders = { 'X-Forwarded-Proto': 'https' }
+    await waitReady(prod, proxyHeaders)
+    assert.equal((await sendBatch(prod, batch, token, proxyHeaders)).status, 400)
+    const prodBatch = { ...batch, environment: 'production', events: events.slice(0, 1) }
+    assert.equal((await sendBatch(base, prodBatch, token)).status, 400)
+    const productionWrite = await sendBatch(prod, prodBatch, token, proxyHeaders)
+    assert.equal(productionWrite.status, 200)
+    assert.deepEqual(await productionWrite.json(), { accepted: 1, duplicates: 0 })
+    const productionLogin = await fetch(prod + '/api/v1/admin/auth/login', { method: 'POST',
+      headers: { ...proxyHeaders, Origin: prod.replace('http:', 'https:'), 'Content-Type': 'application/json' }, body: JSON.stringify(credentials) })
+    assert.equal(productionLogin.status, 204)
+    const productionHeaders = { ...proxyHeaders, Cookie: productionLogin.headers.get('set-cookie').split(';')[0] }
+    const prodReport = await fetch(url('edge-game', date, date, scope).replace(base, prod), { headers: productionHeaders })
+    assert.equal(prodReport.status, 200)
+    assert.deepEqual(reportTable(await prodReport.json(), 'revisit_channels'), [['sidebar', 'sidebar-raw', 1, 1]])
+    assert.deepEqual(await report('edge-game', date, scope), page)
+    if (process.env.M1_BROWSER) await captureRevisit({ base, credentials, run, port: await freePort(), game: 'edge-game', date })
   })
 
   if (process.env.M2_CAPACITY === '1') {
@@ -440,6 +551,8 @@ ingest:
       assert.match((await levelsPage.json()).error, /50,000/)
       const retentionPage = await report(game, date, { section: 'retention' })
       assert.equal(retentionRow(retentionPage, '全部', '全部')[3], 2000)
+      const revisitPage = await report(game, date, { section: 'revisit' })
+      assert.ok(revisitPage.sections[0].tables.every(table => table.rows.length === 0))
       writeFileSync(path.join(run, 'capacity.json'), JSON.stringify(profile, null, 2))
       t.diagnostic(JSON.stringify(profile))
     })

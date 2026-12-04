@@ -16,7 +16,8 @@ var ActivityNames = []string{"game_ready", "home_enter", "tutorial_start", "tuto
 
 var PropertyNames = []string{"device_model", "os", "network_type", "online_mode", "launch_source",
 	"stage", "stage_trace_id", "duration_ms", "result", "error_code", "level", "attempt_id", "scene", "checkpoint", "progress",
-	"placement", "opportunity_id", "ad_trace_id", "preload_id", "reward_expected"}
+	"placement", "opportunity_id", "ad_trace_id", "preload_id", "reward_expected",
+	"revisit_trace_id", "reward_scene", "reward_amount", "campaign", "eligible"}
 
 type sessionID struct {
 	User
@@ -122,7 +123,7 @@ func prepare(q Query, events []model.Event, firsts []UserHistory, days []DailyAc
 func Build(ctx context.Context, q Query, events []model.Event, firsts []UserHistory, days []DailyActivity) (Report, error) {
 	d := prepare(q, events, firsts, days)
 	report := Report{From: q.From, To: q.To, TimeZone: q.Zone.String()}
-	for _, section := range []func() Section{d.overview, d.startup, d.funnel, d.levels, d.anomalies, d.ads, d.retention} {
+	for _, section := range []func() Section{d.overview, d.startup, d.funnel, d.levels, d.anomalies, d.ads, d.retention, d.revisit} {
 		if err := ctx.Err(); err != nil {
 			return Report{}, err
 		}

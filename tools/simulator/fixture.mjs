@@ -33,12 +33,13 @@ export function fixture(anchor = new Date(), game = 'demo-game') {
   return { game_id: game, environment: 'test', events: [events[2], events[0], events[3], events[1], ...events.slice(4)], extra }
 }
 
-export async function sendBatch(baseURL, batch, token = '') {
+export async function sendBatch(baseURL, batch, token = '', headers = {}) {
   return fetch(new URL('/api/v1/events/batch', baseURL), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...headers,
     },
     body: JSON.stringify(batch),
     signal: AbortSignal.timeout(15_000),

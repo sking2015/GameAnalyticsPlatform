@@ -50,6 +50,9 @@ var sectionPlans = map[string]SectionPlan{
 	"retention": {
 		EventNames: entryEventNames, Daily: true, Firsts: true, MatchVersion: true, build: data.retention,
 	},
+	"revisit": {
+		EventNames: revisitEventNames, MatchVersion: true, build: data.revisit,
+	},
 }
 
 func PlanSection(id string) (SectionPlan, bool) {

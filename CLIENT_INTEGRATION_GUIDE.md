@@ -77,6 +77,17 @@ Content-Type: application/json
 
 关卡尝试在 SDK 内可命名为 `level_attempt_id`，上报的属性名必须是 **`attempt_id`**。相同尝试的开始、通关和失败使用同一个值及关卡号。重试生成新的尝试 ID。每次广告展示调用各用一个 ad_trace_id，即使来自同一个 opportunity_id。只在实际使用某次已成功预加载的对象时把 preload_id 填到 ad_show_request；当前命中统计要求预加载成功在同一会话、同一 preload_id 且早于请求。不要把新会话的终止事件接到旧会话中的关联 ID。
 
+## TikTok 复访奖励 V1 接入
+
+沿用现有 TypeScript SDK 的 `track(eventName, properties)`。属性、必填条件和八种事件见 [事件字典](EVENT_DICTIONARY.md#tiktok-复访奖励-v1)。
+
+1. 游戏从 TikTok 确认真实进入时调用 `track('revisit_entry', { campaign: 'revisit_v1', scene, launch_source })`。在客户端识别同一次进入，避免启动回调和前台回调重复记录。普通切回前台继续上报 `session_show`。保留原始 `scene`，无法确认来源时填 `unknown` 或省略 `launch_source`。
+2. 一次奖励尝试生成一个 `revisit_trace_id`。相关事件沿用此 ID，并附上 `campaign: 'revisit_v1'` 和 `reward_scene`。每次查询结束都调用 `track('revisit_reward_query', ...)`。成功且 `eligible: true` 时另外记录 `revisit_reward_eligible`。成功无资格时只记录查询。失败时用 `result: 'failure'`、`stage: 'query'` 和脱敏 `error_code`。
+3. 按服务端业务结果记录 `revisit_reward_granted`、`revisit_reward_duplicate` 或 `revisit_reward_grant_failed`。首次发奖事件取实际回执中的 `reward_amount`。`already_granted` 对应重复请求事件。超时或结果未知时记录发奖失败；随后收到首次发奖成功回执时可在同一尝试下补记成功。
+4. TikTok 平台 API 调用且未同步抛错时记录 `revisit_reward_report_invoked`；同步抛错或异步失败可观测时记录 `revisit_reward_report_failed`。调用成功发起的计数与平台确认分开，平台奖励曝光次数不可观测。
+
+业务重试与传输重试使用不同标识。一次新业务尝试使用新 `revisit_trace_id`，同一次业务尝试的查询重试沿用该 ID。上报失败重传由 SDK 沿用已生成的 `event_id`。由客户端确保同一次实际进入和同一首次发奖回执各只生成一条对应事件。
+
 ## 缓存、重试和错误处理
 
 - 默认每批最多 50 条，整个 UTF-8 JSON 请求最多 256 KiB。具体限制以部署配置为准。M3 可每 15 秒或达到批限时异步刷新，关键事件可提前刷新，切后台尽力发送。应保障游戏流程独立，避免同步重 I/O。进程被杀前最后一次刷新可能无法完成。

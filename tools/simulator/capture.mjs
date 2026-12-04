@@ -180,12 +180,10 @@ export async function captureDashboard(options) {
   })
 }
 
-export async function captureAnalytics(options) {
-  const { date, game, run } = options
-  await withBrowser(options, 'm2', async ({ evaluate, rpc }) => {
-    await evaluate('document.querySelector(".dashboard-nav button:nth-child(2)").click()')
-    await poll(() => evaluate('!!document.querySelector(".analytics-table")'), 'analytics did not load')
-    await evaluate(`(() => {
+async function openAnalytics(evaluate, date, game) {
+  await evaluate('document.querySelector(".dashboard-nav button:nth-child(2)").click()')
+  await poll(() => evaluate('!!document.querySelector(".analytics-table")'), 'analytics did not load')
+  await evaluate(`(() => {
       for (const input of document.querySelectorAll('.analytics input[type="date"]')) {
         input.value = ${JSON.stringify(date)};
         input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -194,7 +192,14 @@ export async function captureAnalytics(options) {
       game.value = ${JSON.stringify(game)};
       game.dispatchEvent(new Event("change", { bubbles: true }));
       document.querySelector(".analytics-filters button").click();
-    })()`)
+  })()`)
+  await poll(() => evaluate('!document.querySelector(".analytics [role=status]")'), 'analytics filters did not finish loading')
+}
+
+export async function captureAnalytics(options) {
+  const { date, game, run } = options
+  await withBrowser(options, 'm2', async ({ evaluate, rpc }) => {
+    await openAnalytics(evaluate, date, game)
     const eventCount = () => evaluate(`(() => {
       const row = [...document.querySelectorAll('.analytics tbody tr')].find(row => row.cells[0]?.textContent === '事件数量');
       return Number(row?.cells[1].textContent.replaceAll(',', '') ?? 0);
@@ -227,5 +232,22 @@ export async function captureAnalytics(options) {
     await poll(() => evaluate('!!document.querySelector(".analytics-table .link")'), 'anomaly trace did not render')
     await evaluate('document.querySelectorAll(".analytics-table .link")[1].click()')
     await poll(() => evaluate('document.querySelector(".events h2").textContent === "会话时间线"'), 'analytics session trace did not open')
+  })
+}
+
+export async function captureRevisit(options) {
+  const { date, game, run } = options
+  await withBrowser(options, 'revisit', async ({ evaluate, rpc }) => {
+    await openAnalytics(evaluate, date, game)
+    await evaluate(`[...document.querySelectorAll('.analytics-tabs button')].find(button => button.textContent === '复访分析').click()`)
+    const titles = ['复访渠道统计', '每日复访趋势', '奖励业务统计', '复访异常诊断', '最近 30 条复访异常']
+    await poll(() => evaluate(`JSON.stringify([...document.querySelectorAll('.analytics-table h2')].map(title => title.textContent))
+      === ${JSON.stringify(JSON.stringify(titles))} && document.querySelector('.analytics-table tbody').textContent.includes('scan_qrcode')`), 'revisit report did not render')
+    assert.match(await evaluate(`document.querySelector('.analytics-note').textContent`), /匿名安装 ID.+上报调用不代表平台确认.+平台奖励曝光次数不可观测/)
+    const screenshot = await rpc('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+    await writeFile(path.join(run, 'revisit.png'), Buffer.from(screenshot.data, 'base64'))
+    await evaluate(`document.querySelector('.analytics-table:last-child .link:nth-child(2)').click()`)
+    await poll(() => evaluate(`document.querySelector('.events h2')?.textContent === '会话时间线'
+      && document.querySelector('.events tbody')?.textContent.includes('revisit_reward_query')`), 'revisit session trace did not show its events')
   })
 }
