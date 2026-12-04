@@ -80,7 +80,7 @@ const metrics = computed(() => [
 ])
 
 async function request<T>(path: string): Promise<T> {
-  const response = await fetch(path)
+  const response = await fetch(import.meta.env.BASE_URL + path)
   if (!response.ok) {
     if (response.status === 401) {
       emit('unauthorized')
@@ -97,12 +97,12 @@ async function load(page: number | 'last' = 1, apply = true, session?: Session) 
   busy.value = true
   error.value = ''
   try {
-    const health = fetch('/health/ready')
+    const health = fetch(`${import.meta.env.BASE_URL}health/ready`)
       .then(response => { ready.value = response.ok })
       .catch(() => { ready.value = false })
     try {
       if (!settings.value) {
-        settings.value = await request<AdminConfig>('/api/v1/admin/config')
+        settings.value = await request<AdminConfig>('api/v1/admin/config')
         filters.game_id = settings.value.games.slice(0, 1)
       }
       const active = apply ? { ...filters } : applied
@@ -113,7 +113,7 @@ async function load(page: number | 'last' = 1, apply = true, session?: Session) 
       for (const { key } of optionFields) {
         for (const value of active[key]) query.append(key, value)
       }
-      const nextSummary = await request<Summary>(`/api/v1/admin/summary?${query}`)
+      const nextSummary = await request<Summary>(`api/v1/admin/summary?${query}`)
       query.delete('from_local')
       query.delete('to_local')
       query.set('from', nextSummary.from)
@@ -129,7 +129,7 @@ async function load(page: number | 'last' = 1, apply = true, session?: Session) 
         query.delete('session_id')
       }
       const path = session ? `sessions/${encodeURIComponent(session.id)}/events` : 'events'
-      const nextPage = await request<EventPage>(`/api/v1/admin/${path}?${query}`)
+      const nextPage = await request<EventPage>(`api/v1/admin/${path}?${query}`)
       if (apply && !active.from_local && !active.to_local && !filters.from_local && !filters.to_local) {
         filters.from_local = active.from_local = nextSummary.from_local
         filters.to_local = active.to_local = nextSummary.to_local

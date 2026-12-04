@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import { ElButton } from 'element-plus'
 import Dashboard from './App.vue'
 
-const auth = '/api/v1/admin/auth'
+const auth = `${import.meta.env.BASE_URL}api/v1/admin/auth`
 const state = ref<'checking' | 'login' | 'dashboard'>('checking')
 const username = ref('')
 const password = ref('')
@@ -13,7 +13,7 @@ const error = ref('')
 function show(view: 'login' | 'dashboard') {
   state.value = view
   error.value = ''
-  const path = view === 'login' ? '/login' : '/'
+  const path = view === 'login' ? `${import.meta.env.BASE_URL}login` : import.meta.env.BASE_URL
   if (location.pathname !== path) history.replaceState(null, '', path)
 }
 

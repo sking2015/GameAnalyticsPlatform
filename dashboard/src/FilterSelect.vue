@@ -48,7 +48,7 @@ async function load(search = '') {
   query.set('field', props.field)
   if (search.trim()) query.set('search', search.trim())
   try {
-    const response = await fetch(`/api/v1/admin/filter-values?${query}`, { signal: controller.signal })
+    const response = await fetch(`${import.meta.env.BASE_URL}api/v1/admin/filter-values?${query}`, { signal: controller.signal })
     if (controller.signal.aborted) return
     if (response.status === 401) {
       emit('unauthorized')

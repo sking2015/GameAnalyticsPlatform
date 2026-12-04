@@ -65,7 +65,7 @@ async function load() {
       if (value.trim()) query.set(key, value.trim())
     }
     if (!currentFilters.game_id) query.set('all_games', 'true')
-    const response = await fetch(`/api/v1/admin/analytics?${query}`, { signal: currentRequest.signal })
+    const response = await fetch(`${import.meta.env.BASE_URL}api/v1/admin/analytics?${query}`, { signal: currentRequest.signal })
     if (currentRequest.signal.aborted) return
     if (response.status === 401) { emit('unauthorized'); return }
     if (!response.ok) {
