@@ -76,9 +76,8 @@ func (d data) retention() Section {
 	entry := table("entry_events", "快捷入口和侧边栏互动", "事件", "事件次数", "用户数")
 	counts := map[string]int{}
 	users := map[string]map[User]bool{}
-	entryEvents := []string{"shortcut_offer", "shortcut_click", "shortcut_result", "sidebar_offer", "sidebar_click", "sidebar_reward_claim"}
 	for _, e := range d.events {
-		if !d.matches(e) || !is(e, entryEvents...) {
+		if !d.matches(e) || !is(e, entryEventNames...) {
 			continue
 		}
 		counts[e.EventName]++
@@ -87,7 +86,7 @@ func (d data) retention() Section {
 		}
 		users[e.EventName][userOf(e)] = true
 	}
-	for _, name := range entryEvents {
+	for _, name := range entryEventNames {
 		entry.row(name, counts[name], len(users[name]))
 	}
 	return Section{"retention", "用户留存", []Table{t, entry}}

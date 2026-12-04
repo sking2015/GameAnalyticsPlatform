@@ -75,6 +75,12 @@ type Report struct {
 	Sections []Section `json:"sections"`
 }
 
+type EventSummary struct {
+	Events   int       `bson:"events"`
+	Sessions int       `bson:"sessions"`
+	Last     time.Time `bson:"last"`
+}
+
 type data struct {
 	Query
 	events      []model.Event
@@ -83,10 +89,15 @@ type data struct {
 	firstBoot   map[User]model.Event
 	firstActive map[User]model.Event
 	days        map[User][]DailyActivity
+	summary     *EventSummary
+	activeCount *int
 }
 
-func Build(ctx context.Context, q Query, events []model.Event, firsts []UserHistory, days []DailyActivity) (Report, error) {
-	d := data{q, events, map[User][]model.Event{}, map[sessionID][]model.Event{}, map[User]model.Event{}, map[User]model.Event{}, map[User][]DailyActivity{}}
+func prepare(q Query, events []model.Event, firsts []UserHistory, days []DailyActivity) data {
+	d := data{
+		Query: q, events: events, users: map[User][]model.Event{}, sessions: map[sessionID][]model.Event{},
+		firstBoot: map[User]model.Event{}, firstActive: map[User]model.Event{}, days: map[User][]DailyActivity{},
+	}
 	slices.SortFunc(events, compare)
 	for _, event := range events {
 		key := userOf(event)
@@ -105,6 +116,11 @@ func Build(ctx context.Context, q Query, events []model.Event, firsts []UserHist
 	for _, row := range days {
 		d.days[row.User] = append(d.days[row.User], row)
 	}
+	return d
+}
+
+func Build(ctx context.Context, q Query, events []model.Event, firsts []UserHistory, days []DailyActivity) (Report, error) {
+	d := prepare(q, events, firsts, days)
 	report := Report{From: q.From, To: q.To, TimeZone: q.Zone.String()}
 	for _, section := range []func() Section{d.overview, d.startup, d.funnel, d.levels, d.anomalies, d.ads, d.retention} {
 		if err := ctx.Err(); err != nil {
@@ -224,18 +240,12 @@ func next(events []model.Event, from int, pred func(model.Event) bool) int {
 
 func (d data) overview() Section {
 	t := table("overview", "范围内去重汇总", "指标", "数量")
-	activeUsers, sessions := map[User]bool{}, map[sessionID]bool{}
-	eventCount, newUsers := 0, 0
-	var last time.Time
-	for _, e := range d.events {
-		if !d.matches(e) {
-			continue
-		}
-		eventCount++
-		if e.ReceivedAt.After(last) {
-			last = e.ReceivedAt
-		}
-		sessions[sessionOf(e)] = true
+	activeUsers := map[User]bool{}
+	newUsers := 0
+	summary := d.summary
+	if summary == nil {
+		legacy := d.summarizeEvents()
+		summary = &legacy
 	}
 	for user, days := range d.days {
 		for _, day := range days {
@@ -252,12 +262,29 @@ func (d data) overview() Section {
 	}
 	t.row("新增用户数", newUsers)
 	t.row("活跃用户数", len(activeUsers))
-	t.row("会话数量", len(sessions))
-	t.row("事件数量", eventCount)
-	if !last.IsZero() {
-		t.row("最近数据接收时间", last.In(d.Zone).Format(time.RFC3339))
+	t.row("会话数量", summary.Sessions)
+	t.row("事件数量", summary.Events)
+	if !summary.Last.IsZero() {
+		t.row("最近数据接收时间", summary.Last.In(d.Zone).Format(time.RFC3339))
 	}
 	return Section{"overview", "数据总览", []Table{t}}
+}
+
+func (d data) summarizeEvents() EventSummary {
+	var summary EventSummary
+	sessions := map[sessionID]bool{}
+	for _, e := range d.events {
+		if !d.matches(e) {
+			continue
+		}
+		summary.Events++
+		if e.ReceivedAt.After(summary.Last) {
+			summary.Last = e.ReceivedAt
+		}
+		sessions[sessionOf(e)] = true
+	}
+	summary.Sessions = len(sessions)
+	return summary
 }
 
 func (d data) mode(e model.Event) string {

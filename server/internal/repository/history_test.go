@@ -133,7 +133,10 @@ func TestHistorySurvivesMongoTTL(t *testing.T) {
 
 	load := func(from time.Time, platform string) analytics.Report {
 		q := analytics.Query{From: from, To: from.AddDate(0, 0, 1), Now: now, Zone: zone, Platform: platform, StartupWindow: time.Minute}
-		scope := Filter{Game: "history-game", Platforms: []string{platform}, From: from.AddDate(0, 0, -1), To: q.To.AddDate(0, 0, 7)}
+		scope := Filter{Game: "history-game", From: from.AddDate(0, 0, -1), To: q.To.AddDate(0, 0, 7)}
+		if platform != "" {
+			scope.Platforms = []string{platform}
+		}
 		events, err := s.AnalyticsEvents(ctx, scope)
 		if err != nil {
 			t.Fatal(err)

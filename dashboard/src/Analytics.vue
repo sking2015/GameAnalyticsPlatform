@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ElButton } from 'element-plus'
 import FilterSelect from './FilterSelect.vue'
 
@@ -12,7 +12,18 @@ export interface Trace { game: string; user: string; session?: string; platform:
 
 const props = defineProps<{ games: string[]; timeZone: string }>()
 const emit = defineEmits<{ unauthorized: []; trace: [trace: Trace] }>()
+const sections = [
+  { id: 'overview', title: '数据总览' },
+  { id: 'startup', title: '启动分析' },
+  { id: 'funnel', title: '新用户转化漏斗' },
+  { id: 'levels', title: '关卡分析' },
+  { id: 'exceptions', title: '异常分析' },
+  { id: 'ads', title: '广告分析' },
+  { id: 'retention', title: '用户留存' },
+]
 const filters = reactive({ date_from: '', date_to: '', game_id: props.games[0] ?? '', game_version: '', platform: '' })
+let appliedFilters = { ...filters }
+let request: AbortController | undefined
 const optionScope = computed(() => {
   const { game_id, date_from, date_to } = filters
   const query = new URLSearchParams({ date_from, date_to })
@@ -40,32 +51,52 @@ function display(cell: Cell) {
 }
 
 async function load() {
-  if (busy.value) return
+  request?.abort()
+  const currentRequest = new AbortController()
+  request = currentRequest
+  const currentFilters = appliedFilters
+  const currentSection = selected.value
   busy.value = true
   error.value = ''
+  report.value = undefined
   try {
-    const query = new URLSearchParams()
-    for (const [key, value] of Object.entries(filters)) {
+    const query = new URLSearchParams({ section: currentSection })
+    for (const [key, value] of Object.entries(currentFilters)) {
       if (value.trim()) query.set(key, value.trim())
     }
-    if (!filters.game_id) query.set('all_games', 'true')
-    const response = await fetch(`/api/v1/admin/analytics?${query}`)
+    if (!currentFilters.game_id) query.set('all_games', 'true')
+    const response = await fetch(`/api/v1/admin/analytics?${query}`, { signal: currentRequest.signal })
+    if (currentRequest.signal.aborted) return
     if (response.status === 401) { emit('unauthorized'); return }
     if (!response.ok) {
       const detail = await response.json().catch(() => ({}))
       throw new Error(detail.error ?? `查询失败 (HTTP ${response.status})`)
     }
     const current: Report = await response.json()
+    if (currentRequest.signal.aborted) return
     report.value = current
-    if (!filters.date_from && !filters.date_to) {
-      filters.date_from = current.from.slice(0, 10)
-      filters.date_to = new Date(Date.parse(current.to.slice(0, 10) + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10)
+    if (!currentFilters.date_from && !currentFilters.date_to) {
+      const date_from = current.from.slice(0, 10)
+      const date_to = new Date(Date.parse(current.to.slice(0, 10) + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10)
+      appliedFilters = { ...currentFilters, date_from, date_to }
+      if (!filters.date_from && !filters.date_to) Object.assign(filters, { date_from, date_to })
     }
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '查询失败'
+    if (!currentRequest.signal.aborted) error.value = cause instanceof Error ? cause.message : '查询失败'
   } finally {
-    busy.value = false
+    if (!currentRequest.signal.aborted) busy.value = false
   }
+}
+
+function submit() {
+  appliedFilters = { ...filters }
+  void load()
+}
+
+function openSection(id: string) {
+  if (id === selected.value) return
+  selected.value = id
+  void load()
 }
 
 function inspect(row: Cell[], bySession: boolean) {
@@ -77,6 +108,7 @@ function inspect(row: Cell[], bySession: boolean) {
 }
 
 onMounted(() => { void load() })
+onUnmounted(() => request?.abort())
 </script>
 
 <template>
@@ -87,7 +119,7 @@ onMounted(() => { void load() })
         <p>统计时区 {{ report?.time_zone ?? timeZone }}</p>
       </div>
     </div>
-    <form class="panel filters analytics-filters" @submit.prevent="load()">
+    <form class="panel filters analytics-filters" @submit.prevent="submit()">
       <label class="date">起始日期<input v-model="filters.date_from" type="date" :disabled="busy"></label>
       <label class="date">结束日期（含）<input v-model="filters.date_to" type="date" :disabled="busy"></label>
       <label>游戏<select v-model="filters.game_id" :disabled="busy">
@@ -100,11 +132,12 @@ onMounted(() => { void load() })
         :scope="optionScope" :disabled="busy" @unauthorized="emit('unauthorized')" />
       <div class="form-action"><ElButton type="primary" native-type="submit" :loading="busy">查询</ElButton></div>
     </form>
-    <p v-if="error" class="error" role="alert">{{ error }}<span v-if="report">。当前显示上次查询结果。</span></p>
-    <nav v-if="report" class="analytics-tabs" aria-label="分析模块">
-      <button v-for="item in report.sections" :key="item.id" :aria-pressed="selected === item.id"
-        :class="{ active: selected === item.id }" type="button" @click="selected = item.id">{{ item.title }}</button>
+    <nav class="analytics-tabs" aria-label="分析模块">
+      <button v-for="item in sections" :key="item.id" :aria-pressed="selected === item.id"
+        :class="{ active: selected === item.id }" type="button" @click="openSection(item.id)">{{ item.title }}</button>
     </nav>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="busy" class="analytics-note" role="status">正在查询当前分析页…</p>
     <p v-if="selected === 'startup' && report" class="analytics-note">此处统计客户端可观测启动，平台在客户端代码运行前的失败未被采集。</p>
     <p v-if="selected === 'ads' && report" class="analytics-note">展示指标使用 SDK 调用结果。平台有效展示、广告收入和 eCPM 未导入。</p>
     <template v-if="section">

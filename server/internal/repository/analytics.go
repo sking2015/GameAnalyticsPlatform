@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"gameanalytics/internal/analytics"
 	"gameanalytics/internal/model"
@@ -39,6 +40,13 @@ func analyticsProjection() bson.M {
 func (s *Store) AnalyticsEvents(ctx context.Context, f Filter) ([]model.Event, error) {
 	match := f.match()
 	match[pendingField] = false
+	if slices.Contains(f.Names, "level_event") {
+		// Only battle starts contribute to the level checkpoint tables.
+		match["$or"] = bson.A{
+			bson.M{"event_name": bson.M{"$ne": "level_event"}},
+			bson.M{"properties.checkpoint": "battle_start"},
+		}
+	}
 	count, err := s.events.CountDocuments(ctx, match, options.Count().SetLimit(analyticsEventLimit+1))
 	if err != nil {
 		return nil, err
@@ -62,4 +70,46 @@ func (s *Store) AnalyticsEvents(ctx context.Context, f Filter) ([]model.Event, e
 		return nil, ErrAnalyticsLimit
 	}
 	return events, nil
+}
+
+func (s *Store) AnalyticsSummary(ctx context.Context, f Filter) (analytics.EventSummary, error) {
+	match := f.match()
+	match[pendingField] = false
+	cursor, err := s.events.Aggregate(ctx, bson.A{
+		bson.M{"$match": match},
+		bson.M{"$group": bson.M{
+			"_id":    bson.M{"game": "$game_id", "platform": "$platform", "user": "$anonymous_id", "session": "$session_id"},
+			"events": bson.M{"$sum": 1}, "last": bson.M{"$max": "$received_at"},
+		}},
+		bson.M{"$group": bson.M{
+			"_id": nil, "events": bson.M{"$sum": "$events"}, "sessions": bson.M{"$sum": 1}, "last": bson.M{"$max": "$last"},
+		}},
+	})
+	if err != nil {
+		return analytics.EventSummary{}, err
+	}
+	var rows []analytics.EventSummary
+	if err := cursor.All(ctx, &rows); err != nil || len(rows) == 0 {
+		return analytics.EventSummary{}, err
+	}
+	return rows[0], nil
+}
+
+func (s *Store) AnalyticsActiveCount(ctx context.Context, f Filter) (int, error) {
+	f.Names = analytics.ActivityNames
+	match := f.match()
+	match[pendingField] = false
+	cursor, err := s.events.Aggregate(ctx, bson.A{
+		bson.M{"$match": match},
+		bson.M{"$group": bson.M{"_id": bson.M{"game": "$game_id", "platform": "$platform", "user": "$anonymous_id"}}},
+		bson.M{"$count": "count"},
+	})
+	if err != nil {
+		return 0, err
+	}
+	var rows []struct{ Count int }
+	if err := cursor.All(ctx, &rows); err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	return rows[0].Count, nil
 }

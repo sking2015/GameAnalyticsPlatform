@@ -37,7 +37,7 @@ func (d data) ads() Section {
 		ads := map[string]*ad{}
 		loads := map[string]*preload{}
 		for _, e := range events {
-			if d.matches(e) && active(e) {
+			if d.activeCount == nil && d.matches(e) && active(e) {
 				eligible[userOf(e)] = true
 			}
 			switch e.EventName {
@@ -173,13 +173,17 @@ func (d data) ads() Section {
 		firstWait = append(firstWait, events[i].Timestamp.Sub(events[ready].Timestamp).Milliseconds())
 	}
 	s := overall
+	eligibleCount := len(eligible)
+	if d.activeCount != nil {
+		eligibleCount = *d.activeCount
+	}
 	main := table("ads_totals", "广告汇总（展示为 SDK 调用结果）", "指标", "值")
-	main.row("广告触达率", ratio(len(reached), len(eligible)))
+	main.row("广告触达率", ratio(len(reached), eligibleCount))
 	main.row("新用户首次广告触达率", ratio(firstReached, newUsers))
 	main.row("广告机会点击率", ratio(s.clicks, s.opportunities))
 	main.row("SDK 展示调用成功率", ratio(s.shown, s.requests))
 	main.row("完整观看率", ratio(s.complete, s.shown))
-	main.row("人均 SDK 展示调用成功次数", average(float64(s.shown), len(eligible)))
+	main.row("人均 SDK 展示调用成功次数", average(float64(s.shown), eligibleCount))
 	main.row("预加载成功率", ratio(s.loaded, s.preloads))
 	main.row("预加载命中率", ratio(s.hits, s.shown))
 	t := table("ad_placements", "广告场景转化", "场景", "广告机会", "机会点击率", "展示请求", "SDK 展示调用成功率", "完整观看率", "预加载成功率", "预加载命中率")

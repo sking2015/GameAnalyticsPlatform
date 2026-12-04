@@ -184,7 +184,7 @@ export async function captureAnalytics(options) {
   const { date, game, run } = options
   await withBrowser(options, 'm2', async ({ evaluate, rpc }) => {
     await evaluate('document.querySelector(".dashboard-nav button:nth-child(2)").click()')
-    await poll(() => evaluate('!!document.querySelector(".analytics-tabs")'), 'analytics did not load')
+    await poll(() => evaluate('!!document.querySelector(".analytics-table")'), 'analytics did not load')
     await evaluate(`(() => {
       for (const input of document.querySelectorAll('.analytics input[type="date"]')) {
         input.value = ${JSON.stringify(date)};

@@ -143,10 +143,14 @@ type Filter struct {
 	Game                                     string
 	Games, Names, Users, Sessions, Platforms []string
 	From, To                                 time.Time
+	Version                                  string
 }
 
 func (f Filter) match() bson.M {
 	query := bson.M{"game_id": f.Game, "timestamp": bson.M{"$gte": f.From, "$lt": f.To}}
+	if f.Version != "" {
+		query["game_version"] = f.Version
+	}
 	for key, values := range map[string][]string{
 		"game_id": f.Games, "event_name": f.Names, "anonymous_id": f.Users, "session_id": f.Sessions, "platform": f.Platforms,
 	} {

@@ -52,6 +52,12 @@ func (a api) analyticsReport(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid version or platform filter")
 		return
 	}
+	section := c.Query("section")
+	plan, known := analytics.PlanSection(section)
+	if section != "" && !known {
+		fail(c, http.StatusBadRequest, "invalid analytics section")
+		return
+	}
 	if !a.initialized() {
 		fail(c, http.StatusServiceUnavailable, "database not initialized")
 		return
@@ -64,43 +70,109 @@ func (a api) analyticsReport(c *gin.Context) {
 		fail(c, http.StatusTooManyRequests, "analytics busy, retry later")
 		return
 	}
-	scope.From = start.AddDate(0, 0, -1)
-	scope.To = end.AddDate(0, 0, 7)
 	if q.Platform != "" {
 		scope.Platforms = []string{q.Platform}
 	}
-	dailyScope := scope
-	if now.Before(scope.To) {
-		scope.To = now
+	eventsScope, dailyScope := scope, scope
+	eventsScope.From, eventsScope.To = start, end
+	dailyScope.From, dailyScope.To = start, end
+	if !known || plan.PreviousDay {
+		eventsScope.From = start.AddDate(0, 0, -1)
+	}
+	if !known {
+		eventsScope.To = end.AddDate(0, 0, 7)
+		dailyScope = eventsScope
+	} else {
+		eventsScope.Names = plan.EventNames
+		eventsScope.To = end.AddDate(0, 0, plan.FollowupDays)
+		if plan.StartupTail {
+			eventsScope.To = end.Add(q.StartupWindow)
+		}
+		if plan.MatchVersion {
+			eventsScope.Version = q.Version
+		}
+		if section == "retention" {
+			// Entry and offline context may precede the first active event in a cross-midnight session.
+			dailyScope.From = start.AddDate(0, 0, -1)
+			dailyScope.To = end.AddDate(0, 0, 7)
+		}
+	}
+	if now.Before(eventsScope.To) {
+		eventsScope.To = now
 	}
 	ctx := c.Request.Context()
-	events, err := a.store.AnalyticsEvents(ctx, scope)
-	if errors.Is(err, repository.ErrAnalyticsLimit) {
-		fail(c, http.StatusUnprocessableEntity, err.Error())
-		return
+	var events []model.Event
+	if (!known || len(plan.EventNames) > 0) && eventsScope.From.Before(eventsScope.To) {
+		events, err = a.store.AnalyticsEvents(ctx, eventsScope)
+		if a.analyticsFailure(c, "analytics events", err) {
+			return
+		}
 	}
-	if err != nil {
-		a.dbFailure(c, "analytics events", err)
-		return
+	var days []analytics.DailyActivity
+	if !known || plan.Daily {
+		days, err = a.store.AnalyticsDaily(ctx, dailyScope)
+		if a.analyticsFailure(c, "analytics daily activity", err) {
+			return
+		}
 	}
-	days, err := a.store.AnalyticsDaily(ctx, dailyScope)
-	if errors.Is(err, repository.ErrDailyLimit) {
-		fail(c, http.StatusUnprocessableEntity, err.Error())
-		return
+	var firsts []analytics.UserHistory
+	if !known || plan.Firsts {
+		firsts, err = a.store.AnalyticsFirsts(ctx, analytics.Candidates(q, events, days))
+		if a.analyticsFailure(c, "analytics history", err) {
+			return
+		}
 	}
-	if err != nil {
-		a.dbFailure(c, "analytics daily activity", err)
-		return
+	var report analytics.Report
+	if known {
+		var summary analytics.EventSummary
+		var activeCount int
+		reportScope := scope
+		reportScope.From, reportScope.To, reportScope.Version = start, end, q.Version
+		if now.Before(reportScope.To) {
+			reportScope.To = now
+		}
+		if reportScope.From.Before(reportScope.To) {
+			if plan.Summary {
+				summary, err = a.store.AnalyticsSummary(ctx, reportScope)
+				if a.analyticsFailure(c, "analytics summary", err) {
+					return
+				}
+			}
+			if plan.ActiveCount {
+				activeCount, err = a.store.AnalyticsActiveCount(ctx, reportScope)
+				if a.analyticsFailure(c, "analytics active users", err) {
+					return
+				}
+			}
+		}
+		report, err = plan.Build(ctx, q, events, firsts, days, summary, activeCount)
+	} else {
+		report, err = analytics.Build(ctx, q, events, firsts, days)
 	}
-	firsts, err := a.store.AnalyticsFirsts(ctx, analytics.Candidates(q, events, days))
-	if err != nil {
-		a.dbFailure(c, "analytics history", err)
-		return
-	}
-	report, err := analytics.Build(ctx, q, events, firsts, days)
-	if err != nil {
-		a.dbFailure(c, "analytics report", err)
+	if a.analyticsFailure(c, "analytics report", err) {
 		return
 	}
 	c.JSON(http.StatusOK, report)
+}
+
+func (a api) analyticsFailure(c *gin.Context, operation string, err error) bool {
+	if err == nil {
+		return false
+	}
+	if c.Query("section") != "" {
+		switch {
+		case errors.Is(err, repository.ErrAnalyticsLimit):
+			fail(c, http.StatusUnprocessableEntity, "当前分析页所需的事件超过 50,000 条，请缩短日期范围。")
+			return true
+		case errors.Is(err, repository.ErrDailyLimit):
+			fail(c, http.StatusUnprocessableEntity, "当前分析页所需的每日会话记录超过 50,000 条，请缩短日期范围。")
+			return true
+		}
+	}
+	if errors.Is(err, repository.ErrAnalyticsLimit) || errors.Is(err, repository.ErrDailyLimit) {
+		fail(c, http.StatusUnprocessableEntity, err.Error())
+	} else {
+		a.dbFailure(c, operation, err)
+	}
+	return true
 }

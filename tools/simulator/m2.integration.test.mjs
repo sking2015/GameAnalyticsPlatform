@@ -139,6 +139,12 @@ ingest:
     }
     assert.equal(fixed.time_zone, zone)
     assert.deepEqual(fixed.sections.flatMap(section => section.tables.map(table => table.id)), expectedTables)
+    for (const section of fixed.sections) {
+      const page = await report('fixed-game', fixedDate, { section: section.id })
+      assert.deepEqual(page, { ...fixed, sections: [section] }, section.id)
+    }
+    const invalid = await fetch(url('fixed-game', fixedDate, fixedDate, { section: 'unknown' }), { headers })
+    assert.equal(invalid.status, 400)
     const overview = Object.fromEntries(reportTable(fixed, 'overview'))
     assert.deepEqual([overview['新增用户数'], overview['活跃用户数'], overview['会话数量'], overview['事件数量']], [8, 8, 10, 147])
     const [launch] = reportTable(fixed, 'launch')
@@ -423,6 +429,17 @@ ingest:
       }
       const narrowed = await report(game, date, { platform: 'web' })
       assert.equal(reportTable(narrowed, 'overview')[3][1], 50_000)
+      const overviewPage = await report(game, date, { section: 'overview' })
+      assert.equal(reportTable(overviewPage, 'overview')[3][1], 100_000)
+      const startupPage = await report(game, date, { section: 'startup' })
+      assert.deepEqual(reportTable(startupPage, 'launch')[0].slice(0, 2), [2000, 2000])
+      const adsPage = await report(game, date, { section: 'ads' })
+      assertRate(reportTable(adsPage, 'ads_totals')[0][1], 0, 2000)
+      const levelsPage = await fetch(url(game, date, date, { section: 'levels' }), { headers })
+      assert.equal(levelsPage.status, 422)
+      assert.match((await levelsPage.json()).error, /50,000/)
+      const retentionPage = await report(game, date, { section: 'retention' })
+      assert.equal(retentionRow(retentionPage, '全部', '全部')[3], 2000)
       writeFileSync(path.join(run, 'capacity.json'), JSON.stringify(profile, null, 2))
       t.diagnostic(JSON.stringify(profile))
     })
