@@ -1,5 +1,7 @@
 import { integer, validText } from './protocol'
 import type { Properties } from './types'
+import { runtimeErrorDiagnostics } from './runtime-diagnostics'
+import type { RuntimeErrorDetails } from './runtime-diagnostics'
 
 export type Outcome = { result: 'success' } | { result: 'failure'; error_code: string }
 type Kind = 'stage' | 'login' | 'attempt' | 'opportunity' | 'preload' | 'ad'
@@ -28,6 +30,7 @@ export interface LevelEventOptions {
 
 interface EventSink {
   record(name: string, properties?: Properties): boolean
+  runtimeError?(properties: Properties, diagnostics: Properties): boolean
   identity(): object
   id(): string | undefined
   clock(): number
@@ -44,6 +47,7 @@ interface Link {
 
 export class StandardEvents {
   private readonly links = new WeakMap<object, Link>()
+  private reportingRuntimeError = false
   constructor(private readonly sink: EventSink) {}
 
   boot(startupType?: string): boolean { return this.record('app_boot', { startup_type: startupType }) }
@@ -155,8 +159,15 @@ export class StandardEvents {
   sessionShow(activity?: Activity): boolean { return this.activity('session_show', activity) }
   sessionHide(activity?: Activity): boolean { return this.activity('session_hide', activity) }
   heartbeat(activity?: Activity): boolean { return this.activity('session_heartbeat', activity) }
-  runtimeError(code: string, stage?: string, sanitizedMessage?: string): boolean {
-    return this.error('runtime_error', code, stage, sanitizedMessage)
+  runtimeError(code: string, stage?: string, details?: string | RuntimeErrorDetails): boolean {
+    if (this.reportingRuntimeError) return false
+    this.reportingRuntimeError = true
+    try {
+      const common = { error_code: this.text(code), stage }
+      const diagnostics = this.safe<Properties>({}, () => runtimeErrorDiagnostics(code, details))
+      if (this.sink.runtimeError) return this.sink.runtimeError(common, diagnostics)
+      return this.record('runtime_error', { ...common, ...diagnostics })
+    } catch (_) { return false } finally { this.reportingRuntimeError = false }
   }
   networkError(code: string, stage?: string, sanitizedMessage?: string): boolean {
     return this.error('network_error', code, stage, sanitizedMessage)

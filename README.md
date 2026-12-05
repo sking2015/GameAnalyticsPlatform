@@ -74,6 +74,8 @@ node tools/simulator/simulate.mjs --mode extra --at $anchor
 
 登录后选择「运营分析」。八个模块共用日期、游戏、版本和平台筛选。留存按设置中的统计时区和自然日计算，D1、D3、D7 未成熟时显示「暂无数据」。可从异常记录打开对应的用户事件列表或会话时间线。TikTok 新版复访奖励的统计口径见 [指标定义](METRICS_DEFINITION.md#tiktok-复访奖励)。
 
+「异常分析」支持从异常类型下钻到错误指纹、脱敏堆栈和原始事件样本。SDK v1.2.0 可上报结构化运行时诊断。实际 API 响应、截图及部署步骤见 [运行时诊断验收报告](RUNTIME_DIAGNOSTICS_V1_ACCEPTANCE_REPORT.md)。
+
 ```powershell
 node tools/simulator/m2.mjs --mode fixed --date 2026-11-19
 node tools/simulator/m2.mjs --mode random --date 2026-11-21 --users 500 --seed 31

@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { generate, recentDate } from '../../../tools/simulator/m2-fixture.mjs'
+import { captureRuntimeDiagnostics } from '../../../tools/simulator/capture.mjs'
 import { createAnalytics } from '../build/src/index.js'
 import { fakePlatform } from './fake-platform.mjs'
 
@@ -111,9 +112,9 @@ mongodb:
   uri: "mongodb://127.0.0.1:${mongoPort}"
   database: game_analytics_sdk_test
 games:
-  allowlist: [sdk-fixed, sdk-scope, sdk-other, sdk-outage]
+  allowlist: [sdk-fixed, sdk-scope, sdk-other, sdk-outage, sdk-diagnostics, sdk-diagnostics-other, sdk-volume]
 dashboard:
-  dir: ${JSON.stringify(path.join(root, 'dashboard', 'dist'))}
+  dir: ${JSON.stringify(process.env.M1_DASHBOARD || path.join(root, 'dashboard', 'dist'))}
   admin_user: sdk-test-admin
   admin_password_hash: '$2a$12$bzQvMGcMCihCq9owIjiVieO9VxZILRWD64AjJoCs5xMrgLkZt4ekS'
 ingest:
@@ -236,7 +237,8 @@ ingest:
     assert.deepEqual(restarted.h.records(), saved)
     restarted.sdk.setEnabled(false)
     const result = await report('sdk-fixed')
-    assert.equal(result.sections.length, 7)
+    assert.deepEqual(result.sections.map(section => section.id),
+      ['overview', 'startup', 'funnel', 'levels', 'exceptions', 'ads', 'retention', 'revisit'])
     assert.deepEqual(rows(result, 'overview').slice(0, 4).map(row => row[1]), [8, 8, 10, 147])
     assert.deepEqual(rows(result, 'launch')[0], [10, 8, rate(8,10), 2, 0, 0, rate(3,9), rate(2,10), 1, 8, 3187.5, 2500, 8000, 8000])
     assert.equal(rows(result, 'stages').length, 2)
@@ -258,6 +260,59 @@ ingest:
     t.diagnostic(JSON.stringify({ fixedDate, initial: confirmed, late: 2, retriedDuplicates: duplicates }))
   })
 
+  if (process.env.GAP_RUNTIME_CAPACITY === '1') await t.test('runtime diagnostics cap at 50,000 projected events', async () => {
+    const game = 'sdk-volume'
+    const volumeDate = recentDate(zone, 14)
+    const volumeTime = Date.parse(volumeDate + 'T04:00:00.000Z')
+    const params = new URLSearchParams({ game_id: game, date_from: volumeDate, date_to: volumeDate, page_size: '25' })
+    async function send(offset, count) {
+      const events = Array.from({ length: count }, (_, index) => {
+        const n = offset + index
+        return {
+          event_name: 'runtime_error', schema_version: 1, event_id: 'diag-volume-' + n, sequence: n,
+          timestamp: new Date(volumeTime + n).toISOString(), elapsed_ms: n, game_version: '1.2.0', platform: 'tiktok',
+          anonymous_id: 'volume-user-' + n % 1000, session_id: 'volume-session-' + n % 1000,
+          properties: { error_code: 'JS_ERROR', stage: 'gameplay', error_fingerprint: 'volume-' + n % 800,
+            sanitized_message: 'Simulated runtime exception',
+            stack_trace: Array.from({ length: 12 }, (_, frame) => `bundles/${'chunk-'.repeat(24)}${frame}.js:104:22`).join('\n') },
+        }
+      })
+      const response = await fetch(baseUrl + '/api/v1/events/batch', { method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game_id: game, environment: 'test', events }),
+      })
+      assert.equal(response.status, 200, await response.clone().text())
+      assert.deepEqual(await response.json(), { accepted: count, duplicates: 0 })
+    }
+    const start = performance.now()
+    await Promise.all(Array.from({ length: 4 }, async (_, worker) => {
+      for (let offset = worker * 50; offset < 50000; offset += 200) await send(offset, 50)
+    }))
+    const ingestMs = Math.round(performance.now() - start)
+    const url = baseUrl + '/api/v1/admin/analytics/exceptions?'
+    const queryStart = performance.now()
+    const atCap = await fetch(url + params, { headers })
+    const body = await atCap.text()
+    const queryMs = Math.round(performance.now() - queryStart)
+    assert.equal(atCap.status, 200, body)
+    const result = JSON.parse(body)
+    assert.deepEqual([result.event_count, result.affected_users, result.total_groups, result.items.length, result.has_more], [50000, 1000, 800, 25, true])
+    assert.ok(!body.includes('stack_trace'))
+    await send(50000, 1)
+    const overCap = await fetch(url + params, { headers })
+    assert.equal(overCap.status, 422)
+    const limit = await overCap.json()
+    assert.match(limit.error, /50,000/)
+    params.set('error_fingerprint', 'volume-0')
+    const narrowed = await fetch(url + params, { headers })
+    assert.equal(narrowed.status, 200, await narrowed.clone().text())
+    assert.equal((await narrowed.json()).event_count, 63)
+    const perf = { ingest_ms: ingestMs, groups_query_ms: queryMs, bytes: Buffer.byteLength(body), at_cap_status: atCap.status,
+      over_cap_status: overCap.status, over_cap_body: limit, filtered_status: narrowed.status }
+    t.diagnostic(JSON.stringify(perf))
+    writeFileSync(path.join(run, 'runtime-diagnostics-capacity.json'), JSON.stringify(perf, null, 2))
+  })
+
   await t.test('real server keeps the same installation separate by game and platform', async () => {
     for (const [game, platform] of [['sdk-scope','tiktok'], ['sdk-scope','web'], ['sdk-other','tiktok']]) {
       let generated = false
@@ -276,6 +331,148 @@ ingest:
     assert.deepEqual(rows(await report('sdk-scope'), 'overview').slice(0,4).map(row => row[1]), [2,2,2,4])
     assert.deepEqual(rows(await report('sdk-scope', { platform: 'web' }), 'overview').slice(0,4).map(row => row[1]), [1,1,1,2])
     assert.deepEqual(rows(await report('sdk-other'), 'overview').slice(0,4).map(row => row[1]), [1,1,1,2])
+  })
+
+  await t.test('runtime exception groups, bounded samples, validation and scoped session tracing', async () => {
+    const asset = (path, query) => ({
+      error: { errMsg: `HTTP 404: https://cdn.example.test/${path}?nonce=${query}` },
+      bundleName: 'battle', assetPath: path, assetType: 'SpriteFrame', scene: 'Battle', level: 2, wave: 7,
+    })
+    const coin = query => asset('textures/coin.png', query)
+    const js = (name, message, location) => ({ error: {
+      name, message, stack: `${name}: ${message}\n    at update (https://cdn.example.test/bundles/game.min.js?rel=1:${location})\n    at loop (bundles/engine.js:9:1)`,
+    }, scene: 'Battle', level: 2, wave: 7 })
+    const game = 'sdk-diagnostics'
+    function install(user, gameId = game, version = '1.2.0', platform = 'tiktok', now = firstTime) {
+      let first = true
+      const harness = fakePlatform({ now, request: bridge, deviceInfo: () => ({ device_model: 'Fixture Phone', os: 'FixtureOS' }),
+        id() { if (!first) return randomUUID(); first = false; return user } })
+      return [createAnalytics(options(gameId, version, platform), harness.adapter), harness]
+    }
+    const [alice, first] = install('diag-install-a')
+    alice.events.boot()
+    first.elapse(60)
+    for (let i = 0; i < 5; i++) {
+      assert.equal(alice.events.runtimeError('ASSET_LOAD_FAILED', 'scene_load', coin(i)), true)
+      first.elapse(50)
+    }
+    alice.events.runtimeError('ASSET_LOAD_FAILED', 'scene_load', asset('textures/gem.png', 1))
+    alice.events.runtimeError('JS_ERROR', 'gameplay', js('TypeError', 'Cannot read coin', '104:22'))
+    alice.events.runtimeError('JS_ERROR', 'gameplay', js('RangeError', 'Invalid wave size', '204:8'))
+    alice.events.runtimeError('JS_ERROR', 'gameplay')
+    assert.equal((await alice.flush()).accepted, 10)
+    alice.setEnabled(false)
+    for (const [user, gameId, version, platform, date] of [
+      ['diag-install-b', game, '1.2.0', 'tiktok', firstTime + 5000],
+      ['diag-install-a', game, '1.3.0', 'tiktok', firstTime],
+      ['diag-install-a', game, '1.2.0', 'web', firstTime],
+      ['diag-install-a', 'sdk-diagnostics-other', '1.2.0', 'tiktok', firstTime],
+      ['diag-install-a', game, '1.2.0', 'tiktok', firstTime - 86400000],
+    ]) {
+      const [sdk] = install(user, gameId, version, platform, date)
+      sdk.events.runtimeError('ASSET_LOAD_FAILED', 'scene_load', coin('different'))
+      assert.equal((await sdk.flush()).accepted, 1)
+      sdk.setEnabled(false)
+    }
+
+    const original = first.records().find(event => event.properties.asset_path === 'textures/coin.png')
+    const post = (events, environment = 'test') => fetch(baseUrl + '/api/v1/events/batch', { method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ game_id: game, environment, events }),
+    })
+    const dirty = { ...original, event_id: randomUUID(), properties: {
+      error_code: 'INVALID_DIAGNOSTICS', stage: 'gameplay', error_fingerprint: 'unsafe@example.test',
+      sanitized_message: 'Authorization: Bearer fixture-secret; Cookie: fixture-cookie; password=player-data',
+      stack_trace: 'bundles/keep.js:5:2\nhttps://cdn.test/bad.js?token=private:3:1\n/home/private-user/bad.js:3:1',
+      asset_type: 'z'.repeat(129), asset_path: 'https://cdn.test/private?email=a@example.test', source_file: '../../private.js',
+      line_number: [5], column_number: 1.25, scene: { private: { 'invalid\0key': true } }, level: 0, wave: -1,
+      token: 'body-token', authorization: 'body-auth', nickname: 'body-name', player_save: { coins: 99 },
+      custom: { detail: 'supported', 'Set-Cookie': 'nested-secret', Email: 'p@example.test' },
+    } }
+    const long = { ...dirty, event_id: randomUUID(), properties: { error_code: 'BOUNDED', stage: 'gameplay',
+      error_fingerprint: 'bounded-v1', sanitized_message: '界'.repeat(1000),
+      stack_trace: Array.from({ length: 21 }, (_, i) => `bundles/chunk-${i}.js:3:5`).join('\n'),
+    } }
+    const markup = { ...dirty, event_id: randomUUID(), properties: { error_code: 'UNSAFE_MARKUP',
+      sanitized_message: '<img src=x onerror="window.__runtimeInjection = true">' } }
+    const oversized = { ...dirty, event_id: randomUUID(), properties: { error_code: 'OVERSIZED',
+      stack_trace: 'x'.repeat(40000), sanitized_message: 'length boundary recovered' } }
+    const posted = await post([original, dirty, long, markup, oversized])
+    assert.equal(posted.status, 200, await posted.clone().text())
+    assert.deepEqual(await posted.json(), { accepted: 4, duplicates: 1 })
+    assert.equal((await post([original], 'production')).status, 400)
+    const params = { game_id: game, date_from: fixedDate, date_to: fixedDate, environment: 'test' }
+    const exceptions = (extra = {}, route = '') => fetch(baseUrl + '/api/v1/admin/analytics/exceptions' + route + '?' +
+      new URLSearchParams({ ...params, ...extra }), { headers })
+    const query = async (extra, route) => {
+      const response = await exceptions(extra, route)
+      assert.equal(response.status, 200, await response.clone().text())
+      return response.json()
+    }
+    const scope = { game_version: '1.2.0', platform: 'tiktok' }
+    const groups = await query(scope)
+    assert.deepEqual([groups.event_count, groups.affected_users, groups.total_groups], [14, 2, 9])
+    assert.ok(!JSON.stringify(groups).includes('stack_trace'))
+    const assets = await query({ ...scope, error_code: 'ASSET_LOAD_FAILED', stage: 'scene_load', sort: 'users' })
+    assert.deepEqual([assets.event_count, assets.affected_users], [7, 2])
+    assert.deepEqual(assets.items.map(g => [g.asset_path, g.event_count, g.affected_users]), [
+      ['textures/coin.png', 6, 2], ['textures/gem.png', 1, 1],
+    ])
+    const list = await query({ ...scope, page_size: 1, page: 2 })
+    assert.deepEqual(list.items, [groups.items[1]])
+    assert.equal(list.has_more, true)
+    const jsGroups = await query({ ...scope, error_code: 'JS_ERROR' })
+    assert.deepEqual(jsGroups.items.map(item => item.error_name).filter(Boolean).sort(), ['RangeError', 'TypeError'])
+    assert.ok(jsGroups.items.some(item => item.error_fingerprint === 'legacy' && !item.sanitized_message))
+    assert.equal((await query()).total_groups, 11)
+    assert.equal((await query({ game_id: 'sdk-diagnostics-other' })).event_count, 1)
+    assert.equal((await query({ game_id: '', all_games: 'true', error_code: 'ASSET_LOAD_FAILED' })).affected_users, 4)
+    assert.equal((await query({ ...scope, date_from: recentDate(zone, 13), date_to: recentDate(zone, 13) })).event_count, 1)
+    assert.equal((await exceptions({ environment: 'production' })).status, 400)
+    assert.equal((await exceptions({ page_size: 51 })).status, 400)
+    assert.ok(rows(await report(game, { section: 'exceptions', ...scope }), 'exception_types')
+      .some(row => row[1] === 'JS_ERROR' && row[3] === 3 && row[4] === 1))
+
+    function groupKey(group) {
+      const { game_id, game_version, platform, event_name, error_code, stage, error_fingerprint } = group
+      return { game_id, game_version, platform, event_name, error_code, stage, error_fingerprint }
+    }
+    const coinGroup = groupKey(assets.items[0])
+    const coinDetail = await query(coinGroup, '/details')
+    assert.equal(coinDetail.samples.length, 5)
+    assert.equal(coinDetail.has_more, true)
+    assert.equal((await query({ ...coinGroup, page: 2 }, '/details')).samples.length, 1)
+    const typeError = groupKey(jsGroups.items.find(item => item.error_name === 'TypeError'))
+    const detail = await query(typeError, '/details')
+    const sample = detail.samples[0]
+    assert.deepEqual(sample.properties, { device_model: 'Fixture Phone', os: 'FixtureOS', error_code: 'JS_ERROR',
+      stage: 'gameplay', error_fingerprint: typeError.error_fingerprint, error_name: 'TypeError',
+      sanitized_message: 'Cannot read coin', stack_trace: 'bundles/game.min.js:104:22\nbundles/engine.js:9:1',
+      source_file: 'bundles/game.min.js', line_number: 104, column_number: 22, scene: 'Battle', level: 2, wave: 7,
+    })
+    assert.deepEqual(detail.devices.items, [{ value: 'Fixture Phone', event_count: 1, affected_users: 1 }])
+    assert.deepEqual(detail.scenes.items, [{ value: 'Battle', event_count: 1, affected_users: 1 }])
+    const trace = await fetch(baseUrl + '/api/v1/admin/sessions/' + sample.session_id + '/events?' + new URLSearchParams({
+      game_id: game, ...scope, environment: 'test', anonymous_id: sample.anonymous_id,
+      from_local: detail.from_local, to_local: detail.to_local,
+    }), { headers })
+    assert.equal(trace.status, 200)
+    assert.ok((await trace.json()).items.some(event => event.event_name === 'app_boot'))
+    assert.equal((await exceptions({ ...typeError, game_version: '1.3.0' }, '/details')).status, 404)
+    assert.equal((await exceptions({ ...typeError, page_size: 11 }, '/details')).status, 400)
+    const raw = await fetch(baseUrl + '/api/v1/admin/events?' + new URLSearchParams({
+      game_id: game, from_local: detail.from_local, to_local: detail.to_local, event_name: 'runtime_error', ...scope,
+    }), { headers }).then(response => response.json())
+    const propsOf = e => raw.items.find(item => item.event_id === e.event_id).properties
+    assert.deepEqual(propsOf(dirty), { error_code: 'INVALID_DIAGNOSTICS', stage: 'gameplay', stack_trace: 'bundles/keep.js:5:2',
+      custom: { detail: 'supported' } })
+    assert.equal(Buffer.byteLength(propsOf(long).sanitized_message), 510)
+    assert.equal(propsOf(long).stack_trace.split('\n').length, 12)
+    assert.deepEqual(propsOf(markup), { error_code: 'UNSAFE_MARKUP' })
+    assert.deepEqual(propsOf(oversized), { error_code: 'OVERSIZED', sanitized_message: 'length boundary recovered' })
+    writeFileSync(path.join(run, 'runtime-diagnostics-api.json'), JSON.stringify({ groups: assets, details: detail }, null, 2))
+    if (process.env.M1_BROWSER) await captureRuntimeDiagnostics({ base: baseUrl, game, date: fixedDate,
+      credentials: { username: 'sdk-test-admin', password: 'm1-password' }, run, port: await port() })
   })
 
   await t.test('real HTTP outage, recovery, and rejected game configuration retain queued data', async () => {

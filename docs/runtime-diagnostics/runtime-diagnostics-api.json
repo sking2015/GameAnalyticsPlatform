@@ -1,0 +1,120 @@
+{
+  "groups": {
+    "items": [
+      {
+        "game_id": "sdk-diagnostics",
+        "game_version": "1.2.0",
+        "platform": "tiktok",
+        "event_name": "runtime_error",
+        "error_code": "ASSET_LOAD_FAILED",
+        "stage": "scene_load",
+        "error_fingerprint": "gap1-4a1d38e5f6301ef7",
+        "sanitized_message": "HTTP 404: textures/coin.png",
+        "bundle_name": "battle",
+        "asset_path": "textures/coin.png",
+        "event_count": 6,
+        "affected_users": 2,
+        "first_seen": "2026-11-23T04:00:00.06Z",
+        "last_seen": "2026-11-23T04:00:05Z"
+      },
+      {
+        "game_id": "sdk-diagnostics",
+        "game_version": "1.2.0",
+        "platform": "tiktok",
+        "event_name": "runtime_error",
+        "error_code": "ASSET_LOAD_FAILED",
+        "stage": "scene_load",
+        "error_fingerprint": "gap1-fc512cedce02a93f",
+        "sanitized_message": "HTTP 404: textures/gem.png",
+        "bundle_name": "battle",
+        "asset_path": "textures/gem.png",
+        "event_count": 1,
+        "affected_users": 1,
+        "first_seen": "2026-11-23T04:00:00.31Z",
+        "last_seen": "2026-11-23T04:00:00.31Z"
+      }
+    ],
+    "event_count": 7,
+    "affected_users": 2,
+    "total_groups": 2,
+    "page": 1,
+    "page_size": 20,
+    "has_more": false
+  },
+  "details": {
+    "group": {
+      "game_id": "sdk-diagnostics",
+      "game_version": "1.2.0",
+      "platform": "tiktok",
+      "event_name": "runtime_error",
+      "error_code": "JS_ERROR",
+      "stage": "gameplay",
+      "error_fingerprint": "gap1-d1817c6c47bc28aa",
+      "sanitized_message": "Cannot read coin",
+      "error_name": "TypeError",
+      "event_count": 1,
+      "affected_users": 1,
+      "first_seen": "2026-11-23T04:00:00.31Z",
+      "last_seen": "2026-11-23T04:00:00.31Z"
+    },
+    "devices": {
+      "items": [
+        {
+          "value": "Fixture Phone",
+          "event_count": 1,
+          "affected_users": 1
+        }
+      ],
+      "truncated": false
+    },
+    "scenes": {
+      "items": [
+        {
+          "value": "Battle",
+          "event_count": 1,
+          "affected_users": 1
+        }
+      ],
+      "truncated": false
+    },
+    "samples": [
+      {
+        "_id": "6b139005e3ae851ebd29d975",
+        "game_id": "sdk-diagnostics",
+        "environment": "test",
+        "event_id": "7dcdd240-83d1-42fb-a173-45f4bb41a46c",
+        "schema_version": 1,
+        "event_name": "runtime_error",
+        "anonymous_id": "diag-install-a",
+        "session_id": "29a969bc-eef8-49e7-bc72-2a1632d67171",
+        "sequence": 8,
+        "timestamp": "2026-11-23T04:00:00.31Z",
+        "elapsed_ms": 310,
+        "game_version": "1.2.0",
+        "platform": "tiktok",
+        "properties": {
+          "column_number": 22,
+          "device_model": "Fixture Phone",
+          "error_code": "JS_ERROR",
+          "error_fingerprint": "gap1-d1817c6c47bc28aa",
+          "error_name": "TypeError",
+          "level": 2,
+          "line_number": 104,
+          "os": "FixtureOS",
+          "sanitized_message": "Cannot read coin",
+          "scene": "Battle",
+          "source_file": "bundles/game.min.js",
+          "stack_trace": "bundles/game.min.js:104:22\nbundles/engine.js:9:1",
+          "stage": "gameplay",
+          "wave": 7
+        },
+        "received_at": "2026-12-05T04:16:05.845Z"
+      }
+    ],
+    "page": 1,
+    "page_size": 5,
+    "has_more": false,
+    "from_local": "2026-11-23T00:00:00",
+    "to_local": "2026-11-24T00:00:00"
+  }
+}

@@ -2,16 +2,18 @@
 import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ElButton } from 'element-plus'
 import FilterSelect from './FilterSelect.vue'
+import ExceptionDiagnostics, { type ExceptionType } from './ExceptionDiagnostics.vue'
+import type { EventRow } from './App.vue'
 
 interface Rate { n: number; d: number; value: number | null }
 type Cell = string | number | Rate | null
 interface ReportTable { id: string; title: string; columns: string[]; rows: Cell[][]; trace?: boolean }
 interface Section { id: string; title: string; tables: ReportTable[] }
 interface Report { from: string; to: string; time_zone: string; sections: Section[] }
-export interface Trace { game: string; user: string; session?: string; platform: string; from: string; to: string }
+export interface Trace { game: string; user: string; session?: string; platform: string; version?: string; from: string; to: string }
 
-const props = defineProps<{ games: string[]; timeZone: string }>()
-const emit = defineEmits<{ unauthorized: []; trace: [trace: Trace] }>()
+const props = defineProps<{ games: string[]; timeZone: string; environment: string }>()
+const emit = defineEmits<{ unauthorized: []; trace: [trace: Trace]; sample: [event: EventRow] }>()
 const sections = [
   { id: 'overview', title: '数据总览' },
   { id: 'startup', title: '启动分析' },
@@ -23,7 +25,16 @@ const sections = [
   { id: 'revisit', title: '复访分析' },
 ]
 const filters = reactive({ date_from: '', date_to: '', game_id: props.games[0] ?? '', game_version: '', platform: '' })
-let appliedFilters = { ...filters }
+const appliedFilters = ref({ ...filters })
+const exceptionType = shallowRef<ExceptionType>()
+const appliedScope = computed(() => {
+  const query = new URLSearchParams({ environment: props.environment })
+  for (const [key, value] of Object.entries(appliedFilters.value)) {
+    if (value.trim()) query.set(key, value.trim())
+  }
+  if (!appliedFilters.value.game_id) query.set('all_games', 'true')
+  return query.toString()
+})
 let request: AbortController | undefined
 const optionScope = computed(() => {
   const { game_id, date_from, date_to } = filters
@@ -55,17 +66,14 @@ async function load() {
   request?.abort()
   const currentRequest = new AbortController()
   request = currentRequest
-  const currentFilters = appliedFilters
+  const currentFilters = appliedFilters.value
   const currentSection = selected.value
   busy.value = true
   error.value = ''
   report.value = undefined
   try {
-    const query = new URLSearchParams({ section: currentSection })
-    for (const [key, value] of Object.entries(currentFilters)) {
-      if (value.trim()) query.set(key, value.trim())
-    }
-    if (!currentFilters.game_id) query.set('all_games', 'true')
+    const query = new URLSearchParams(appliedScope.value)
+    query.set('section', currentSection)
     const response = await fetch(`${import.meta.env.BASE_URL}api/v1/admin/analytics?${query}`, { signal: currentRequest.signal })
     if (currentRequest.signal.aborted) return
     if (response.status === 401) { emit('unauthorized'); return }
@@ -79,7 +87,7 @@ async function load() {
     if (!currentFilters.date_from && !currentFilters.date_to) {
       const date_from = current.from.slice(0, 10)
       const date_to = new Date(Date.parse(current.to.slice(0, 10) + 'T00:00:00Z') - 86_400_000).toISOString().slice(0, 10)
-      appliedFilters = { ...currentFilters, date_from, date_to }
+      appliedFilters.value = { ...currentFilters, date_from, date_to }
       if (!filters.date_from && !filters.date_to) Object.assign(filters, { date_from, date_to })
     }
   } catch (cause) {
@@ -90,13 +98,14 @@ async function load() {
 }
 
 function submit() {
-  appliedFilters = { ...filters }
+  appliedFilters.value = { ...filters }
   void load()
 }
 
 function openSection(id: string) {
   if (id === selected.value) return
   selected.value = id
+  exceptionType.value = undefined
   void load()
 }
 
@@ -104,6 +113,7 @@ function inspect(row: Cell[], bySession: boolean) {
   if (!report.value) return
   emit('trace', {
     game: String(row[1]), user: String(row[2]), session: bySession ? String(row[3]) : undefined, platform: String(row[row.length - 1]),
+    version: appliedFilters.value.game_version,
     from: report.value.from.slice(0, 19), to: report.value.to.slice(0, 19),
   })
 }
@@ -150,7 +160,11 @@ onUnmounted(() => request?.abort())
             <thead><tr><th v-for="column in item.columns" :key="column" scope="col">{{ column }}</th><th v-if="item.trace" scope="col">追踪</th></tr></thead>
             <tbody>
               <tr v-for="(row, rowIndex) in item.rows" :key="rowIndex">
-                <td v-for="(cell, index) in row" :key="index">{{ display(cell) }}</td>
+                <td v-for="(cell, index) in row" :key="index">
+                  <button v-if="item.id === 'exception_types' && index === 0" type="button" class="link"
+                    @click="exceptionType = { event_name: String(row[0]), error_code: String(row[1]), stage: String(row[2]) }">{{ display(cell) }}</button>
+                  <template v-else>{{ display(cell) }}</template>
+                </td>
                 <td v-if="item.trace">
                   <button type="button" class="link" @click="inspect(row, false)">用户</button>
                   <button type="button" class="link" @click="inspect(row, true)">会话</button>
@@ -162,5 +176,7 @@ onUnmounted(() => request?.abort())
         </div>
       </section>
     </template>
+    <ExceptionDiagnostics v-if="selected === 'exceptions'" :scope="appliedScope" :time-zone="timeZone"
+      :type="exceptionType" @trace="emit('trace', $event)" @sample="emit('sample', $event)" @unauthorized="emit('unauthorized')" />
   </main>
 </template>

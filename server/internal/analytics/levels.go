@@ -228,17 +228,10 @@ func (d data) anomalies() Section {
 		if !d.matches(e) {
 			continue
 		}
-		kind := e.EventName
-		switch kind {
-		case "runtime_error", "network_error", "startup_error", "ad_show_fail", "ad_preload_fail":
-		case "login_result", "startup_stage_end", "shortcut_result", "sidebar_reward_claim":
-			if outcome(e) != "failure" {
-				continue
-			}
-		default:
+		if !isException(e) {
 			continue
 		}
-		k := exception{kind, dim(e, "error_code"), dim(e, "stage")}
+		k := exception{e.EventName, dim(e, "error_code"), dim(e, "stage")}
 		v := device{dim(e, "device_model"), e.GameVersion}
 		if types[k] == nil {
 			types[k] = &exceptionCount{users: map[User]bool{}}

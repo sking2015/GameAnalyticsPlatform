@@ -21,18 +21,22 @@ func analyticsProjection() bson.M {
 		"timestamp": 1, "received_at": 1, "sequence": 1, "game_version": 1, "platform": 1}
 	props := bson.M{}
 	for _, name := range analytics.PropertyNames {
-		ref := "$properties." + name
-		typ := bson.M{"$type": ref}
-		props[name] = bson.M{"$switch": bson.M{
-			"branches": bson.A{
-				bson.M{"case": bson.M{"$eq": bson.A{typ, "string"}},
-					"then": bson.M{"$cond": bson.A{bson.M{"$lte": bson.A{bson.M{"$strLenCP": ref}, 128}}, ref, "$$REMOVE"}}},
-				bson.M{"case": bson.M{"$in": bson.A{typ, bson.A{"int", "long", "bool"}}}, "then": ref},
-			}, "default": "$$REMOVE",
-		}}
+		props[name] = projectedProperty(name, "$strLenCP", 128)
 	}
 	projection["properties"] = props
 	return projection
+}
+
+func projectedProperty(name, length string, max int) bson.M {
+	ref := "$properties." + name
+	typ := bson.M{"$type": ref}
+	return bson.M{"$switch": bson.M{
+		"branches": bson.A{
+			bson.M{"case": bson.M{"$eq": bson.A{typ, "string"}},
+				"then": bson.M{"$cond": bson.A{bson.M{"$lte": bson.A{bson.M{length: ref}, max}}, ref, "$$REMOVE"}}},
+			bson.M{"case": bson.M{"$in": bson.A{typ, bson.A{"int", "long", "bool"}}}, "then": ref},
+		}, "default": "$$REMOVE",
+	}}
 }
 
 // AnalyticsEvents reads only the selected games, bounded context dates, and

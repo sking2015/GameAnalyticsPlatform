@@ -465,11 +465,15 @@ ingest:
     const proxyHeaders = { 'X-Forwarded-Proto': 'https' }
     await waitReady(prod, proxyHeaders)
     assert.equal((await sendBatch(prod, batch, token, proxyHeaders)).status, 400)
-    const prodBatch = { ...batch, environment: 'production', events: events.slice(0, 1) }
+    const runtime = { ...events[0], event_id: 'runtime-env-fixture', event_name: 'runtime_error',
+      properties: { error_code: 'JS_ERROR', stage: 'gameplay', error_fingerprint: 'env-fixture', sanitized_message: 'Production fixture' } }
+    const testRuntime = { ...batch, events: [{ ...runtime, properties: { ...runtime.properties, sanitized_message: 'Test fixture' } }] }
+    assert.equal((await sendBatch(base, testRuntime, token)).status, 200)
+    const prodBatch = { ...batch, environment: 'production', events: [...events.slice(0, 1), runtime] }
     assert.equal((await sendBatch(base, prodBatch, token)).status, 400)
     const productionWrite = await sendBatch(prod, prodBatch, token, proxyHeaders)
     assert.equal(productionWrite.status, 200)
-    assert.deepEqual(await productionWrite.json(), { accepted: 1, duplicates: 0 })
+    assert.deepEqual(await productionWrite.json(), { accepted: 2, duplicates: 0 })
     const productionLogin = await fetch(prod + '/api/v1/admin/auth/login', { method: 'POST',
       headers: { ...proxyHeaders, Origin: prod.replace('http:', 'https:'), 'Content-Type': 'application/json' }, body: JSON.stringify(credentials) })
     assert.equal(productionLogin.status, 204)
@@ -478,6 +482,18 @@ ingest:
     assert.equal(prodReport.status, 200)
     assert.deepEqual(reportTable(await prodReport.json(), 'revisit_channels'), [['sidebar', 'sidebar-raw', 1, 1]])
     assert.deepEqual(await report('edge-game', date, scope), page)
+    const diagnosis = new URLSearchParams({ game_id: 'edge-game', date_from: date, date_to: date, error_fingerprint: 'env-fixture' })
+    for (const [origin, auth, environment, summary] of [
+      [base, headers, 'test', 'Test fixture'], [prod, productionHeaders, 'production', 'Production fixture'],
+    ]) {
+      diagnosis.set('environment', environment)
+      const result = await fetch(`${origin}/api/v1/admin/analytics/exceptions?${diagnosis}`, { headers: auth })
+      assert.equal(result.status, 200)
+      const fingerprints = await result.json()
+      assert.equal(fingerprints.event_count, 1)
+      assert.equal(fingerprints.items[0].sanitized_message, summary)
+    }
+    assert.equal((await fetch(`${base}/api/v1/admin/analytics/exceptions?${diagnosis}`, { headers })).status, 400)
     if (process.env.M1_BROWSER) await captureRevisit({ base, credentials, run, port: await freePort(), game: 'edge-game', date })
   })
 

@@ -2,6 +2,8 @@
 
 适用版本为 GameAnalyticsPlatform M2 最终接口，供 M3 核对实际 Cocos Creator 2.4.x 游戏和 TikTok 桥接层。事件属性见 [事件字典](EVENT_DICTIONARY.md)，计算方式见 [指标定义](METRICS_DEFINITION.md)。
 
+运行时诊断 V1 继续使用同一上报接口和 `schema_version: 1`。旧事件继续按错误码和阶段统计。TypeScript SDK v1.2.0 支持在 `runtimeError` 的第三个参数传入结构化诊断信息。字段限制、脱敏规则与固定指纹向量见 [运行时诊断协议](EVENT_DICTIONARY.md#运行时诊断-v1)。Cocos 及 TikTok 回调示例见 [SDK 接入指南](sdk/typescript/SDK_INTEGRATION_GUIDE.md#运行时异常)。
+
 ## 上报接口
 
 开发回环地址为 `http://127.0.0.1:8080/api/v1/events/batch`。真机测试使用独立测试服务的 HTTPS 地址。生产地址由部署时提供，使用 HTTPS、生产游戏白名单和独立数据库。

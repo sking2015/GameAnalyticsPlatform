@@ -1,4 +1,4 @@
-# GameAnalyticsSDK v1.1.0 接入指南
+# GameAnalyticsSDK v1.2.0 接入指南
 
 SDK 将客户端可观测事件批量发送到 `POST /api/v1/events/batch`。字段、事件触发条件及统计口径见 [事件字典](../../EVENT_DICTIONARY.md)、[指标定义](../../METRICS_DEFINITION.md)。服务端上报协议、错误码及正文示例见 [客户端协议](../../CLIENT_INTEGRATION_GUIDE.md)。
 
@@ -46,6 +46,27 @@ export function initAnalytics(host: GameHost) {
   return sdk
 }
 ```
+
+## 运行时异常
+
+升级时替换整套 `src/`，平台 Adapter、环境配置和已持久化队列继续使用。旧版 `runtimeError(code, stage)` 和 `runtimeError(code, stage, sanitizedMessage)` 仍可调用。新增结构化用法适用于 Cocos 资源加载回调和 TikTok 宿主错误回调。
+
+```ts
+// 资源加载失败回调中。路径、Bundle 和类型使用游戏定义的稳定值。
+sdk.events.runtimeError('ASSET_LOAD_FAILED', 'scene_load', {
+  error: loadError, bundleName: 'battle',
+  assetPath: 'textures/coin', assetType: 'SpriteFrame', scene: 'Battle',
+})
+
+// 游戏的集中 JS 异常处理入口，error 可以是 Error、字符串或宿主错误对象。
+sdk.events.runtimeError('JS_ERROR', 'gameplay', {
+  error, scene: 'Battle', level: currentLevel, wave: currentWave,
+})
+```
+
+`RuntimeErrorDetails` 支持显式提供 `sanitizedMessage`、`errorName`、`stackTrace`、`sourceFile`、`lineNumber`、`columnNumber`。可用 `runtimeErrorDiagnostics(code, details)` 查看生成的协议字段，用固定示例验证指纹。错误处理函数不等待上报。游戏有统一重试或全局错误回调时，在合适的一处上报并沿用游戏自身限频，避免重复订阅。客户端仍须保证模板中没有玩家输入或凭证，特别是宿主失败回调可能带完整请求或玩家数据。应使用稳定的自定义错误原因替代此类原始消息。见 [诊断协议与固定测试向量](../../EVENT_DICTIONARY.md#运行时诊断-v1)。
+
+联调时在测试宿主分别触发两种资源的加载失败及两类 JS 错误。登录异常分析，检查指纹、堆栈中的发布包位置和对应会话。保留每个 `gameVersion` 的发布包及 source map，便于根据上报坐标还原源码。
 
 ## 配置
 

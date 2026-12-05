@@ -62,14 +62,10 @@ func (a api) analyticsReport(c *gin.Context) {
 		fail(c, http.StatusServiceUnavailable, "database not initialized")
 		return
 	}
-	select {
-	case a.analyticsSlots <- struct{}{}:
-		defer func() { <-a.analyticsSlots }()
-	default:
-		c.Header("Retry-After", "1")
-		fail(c, http.StatusTooManyRequests, "analytics busy, retry later")
+	if !a.takeAnalyticsSlot(c) {
 		return
 	}
+	defer func() { <-a.analyticsSlots }()
 	if q.Platform != "" {
 		scope.Platforms = []string{q.Platform}
 	}
@@ -153,6 +149,17 @@ func (a api) analyticsReport(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, report)
+}
+
+func (a api) takeAnalyticsSlot(c *gin.Context) bool {
+	select {
+	case a.analyticsSlots <- struct{}{}:
+		return true
+	default:
+		c.Header("Retry-After", "1")
+		fail(c, http.StatusTooManyRequests, "analytics busy, retry later")
+		return false
+	}
 }
 
 func (a api) analyticsFailure(c *gin.Context, operation string, err error) bool {

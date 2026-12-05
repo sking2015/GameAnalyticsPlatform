@@ -77,7 +77,8 @@ func (in EventInput) Event(game, environment string, now time.Time, maxPropertie
 		in.Timestamp.After(now.Add(5*time.Minute)) {
 		return Event{}, fmt.Errorf("timestamp must be between 2000-01-01 UTC and five minutes in the future")
 	}
-	if len(in.Properties) > maxProperties || len(in.Properties) == 0 || in.Properties[0] != '{' {
+	runtime := in.EventName == "runtime_error"
+	if (!runtime && len(in.Properties) > maxProperties) || len(in.Properties) == 0 || in.Properties[0] != '{' {
 		return Event{}, fmt.Errorf("properties must be a JSON object within the byte limit")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(in.Properties))
@@ -86,10 +87,24 @@ func (in EventInput) Event(game, environment string, now time.Time, maxPropertie
 	if err := decoder.Decode(&props); err != nil {
 		return Event{}, fmt.Errorf("invalid properties")
 	}
+	if runtime {
+		RemoveRuntimeSecrets(props)
+		CleanRuntimeDiagnostics(props)
+		if wire, err := json.Marshal(props); err != nil || len(wire) > maxProperties {
+			dropRuntimeDiagnostics(props)
+			if wire, err := json.Marshal(props); err != nil || len(wire) > maxProperties {
+				return Event{}, fmt.Errorf("properties exceed the byte limit")
+			}
+		}
+	}
 	if _, err := normalize(props, 0); err != nil {
 		return Event{}, err
 	}
 	encoded, err := bson.Marshal(props)
+	if runtime && err == nil && len(encoded) > maxProperties {
+		dropRuntimeDiagnostics(props)
+		encoded, err = bson.Marshal(props)
+	}
 	if err != nil || len(encoded) > maxProperties {
 		return Event{}, fmt.Errorf("properties BSON exceeds the byte limit or is invalid")
 	}

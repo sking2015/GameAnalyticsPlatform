@@ -65,6 +65,7 @@ export class Analytics {
     this.debug = settings.debug === true
     this.events = new StandardEvents({
       record: (name, props) => this.track(name, props),
+      runtimeError: (props, diagnostics) => this.capture('runtime_error', props, diagnostics),
       identity: () => this.session,
       id: () => this.makeId(),
       clock: () => this.elapsedClock(),
@@ -115,6 +116,10 @@ export class Analytics {
   }
 
   track(eventName: string, properties?: Properties): boolean {
+    return this.capture(eventName, properties)
+  }
+
+  private capture(eventName: string, properties?: Properties, diagnostics?: Properties): boolean {
     if (!this.enabled) return false
     if (this.captureCount >= this.limits.maxQueueEvents) {
       this.log('capture_queue_full')
@@ -126,7 +131,15 @@ export class Analytics {
       if (!validTime(time)) throw new Error('invalid_timestamp')
       const session = this.session
       const props = snapshot(properties, this.limits.maxPropertiesBytes)
-      const reservedBytes = utf8Length(JSON.stringify(props)) + 1024
+      const fitDiagnostics = (common: Properties): Properties => {
+        if (diagnostics) {
+          try {
+            return snapshot(Object.assign(Object.create(null), common, diagnostics), this.limits.maxPropertiesBytes)
+          } catch (_) { /* Keep the base event under smaller configured limits. */ }
+        }
+        return common
+      }
+      const reservedBytes = utf8Length(JSON.stringify(fitDiagnostics(props))) + 1024
       if (this.captureBytes + reservedBytes > Math.max(this.limits.maxQueueBytes, 1024 + this.limits.maxPropertiesBytes)) {
         this.log('capture_queue_full')
         return false
@@ -153,7 +166,7 @@ export class Analytics {
           session_id: session.id, sequence, timestamp: new Date(time).toISOString(),
           elapsed_ms: Math.min(elapsed, Number.MAX_SAFE_INTEGER),
           game_version: this.options.gameVersion, platform: this.options.platform,
-          properties: snapshot(Object.assign(Object.create(null), this.device, context, props), this.limits.maxPropertiesBytes),
+          properties: fitDiagnostics(snapshot(Object.assign(Object.create(null), this.device, context, props), this.limits.maxPropertiesBytes)),
         }
         this.expire(this.wallClock())
         this.append(event)

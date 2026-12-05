@@ -18,7 +18,7 @@ interface Summary {
   from_local: string
   to_local: string
 }
-interface EventRow {
+export interface EventRow {
   _id: string
   event_id: string
   timestamp: string
@@ -47,7 +47,7 @@ type Session = { id: string; game: string; user?: string; platform: string }
 const timeline = shallowRef<Session>()
 const filters = reactive({
   game_id: [] as string[], event_name: [] as string[], anonymous_id: [] as string[],
-  session_id: [] as string[], platform: [] as string[], from_local: '', to_local: '',
+  session_id: [] as string[], platform: [] as string[], from_local: '', to_local: '', game_version: '',
 })
 const optionFields = [
   { key: 'event_name', label: '事件名' },
@@ -107,6 +107,8 @@ async function load(page: number | 'last' = 1, apply = true, session?: Session) 
       }
       const active = apply ? { ...filters } : applied
       const query = new URLSearchParams()
+      if (active.game_version) query.set('game_version', active.game_version)
+      if (settings.value) query.set('environment', settings.value.environment)
       if (active.from_local) query.set('from_local', active.from_local)
       if (active.to_local) query.set('to_local', active.to_local)
       addGameScope(query, active.game_id)
@@ -165,6 +167,7 @@ async function inspectTrace(trace: Trace) {
   filters.game_id = [trace.game]
   filters.event_name = []
   filters.platform = [trace.platform]
+  filters.game_version = trace.version ?? ''
   filters.anonymous_id = [trace.user]
   filters.session_id = trace.session ? [trace.session] : []
   filters.from_local = trace.from
@@ -194,8 +197,8 @@ onMounted(() => { void load() })
     <button type="button" :class="{ active: view === 'events' }" @click="view = 'events'">事件查询</button>
     <button type="button" :class="{ active: view === 'analytics' }" :disabled="!settings" @click="view = 'analytics'">运营分析</button>
   </nav>
-  <Analytics v-if="settings && view === 'analytics'" :games="settings.games" :time-zone="zone"
-    @unauthorized="emit('unauthorized')" @trace="inspectTrace" />
+  <Analytics v-if="settings && view === 'analytics'" :games="settings.games" :time-zone="zone" :environment="settings.environment"
+    @unauthorized="emit('unauthorized')" @trace="inspectTrace" @sample="inspect" />
   <main v-show="view === 'events'">
     <div class="overview">
       <div>
@@ -219,6 +222,8 @@ onMounted(() => { void load() })
         <FilterSelect v-for="field in optionFields" :key="field.key" :id="`event-${field.key}`" :field="field.key"
           :label="field.label" v-model:selected="filters[field.key]" :scope="optionScope" :disabled="busy || !settings"
           @unauthorized="emit('unauthorized')" />
+        <FilterSelect id="event-version" field="game_version" label="游戏版本" v-model="filters.game_version"
+          :scope="optionScope" :disabled="busy || !settings" @unauthorized="emit('unauthorized')" />
         <label class="date">起始时间（含）<input v-model="filters.from_local" type="datetime-local" step="1" required :disabled="busy"></label>
         <label class="date">结束时间（不含）<input v-model="filters.to_local" type="datetime-local" step="1" required :disabled="busy"></label>
         <div class="form-action"><ElButton native-type="submit" :disabled="busy">应用筛选</ElButton></div>
@@ -255,6 +260,7 @@ onMounted(() => { void load() })
         <ElButton :disabled="busy || !results?.has_more" @click="load('last', false, timeline)">最后一页</ElButton>
       </div>
     </section>
+  </main>
     <ElDialog v-model="dialog" title="事件属性" width="min(560px, 92vw)" append-to-body>
       <template v-if="details">
         <p class="detail-label">{{ details.event_name }} · {{ details.event_id }}</p>
@@ -262,5 +268,4 @@ onMounted(() => { void load() })
         <pre>{{ JSON.stringify(details.properties, null, 2) }}</pre>
       </template>
     </ElDialog>
-  </main>
 </template>

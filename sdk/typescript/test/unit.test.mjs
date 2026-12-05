@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createAnalytics } from '../build/src/index.js'
+import { createAnalytics, runtimeErrorDiagnostics } from '../build/src/index.js'
 import { createBrowserAdapter } from '../build/adapters/browser.js'
 import { config, fakePlatform, response200, settle } from './fake-platform.mjs'
 
@@ -8,6 +8,63 @@ const ok = { result: 'success' }
 const fail = { result: 'failure', error_code: 'EXPECTED' }
 const options = override => ({
   ...config, baseUrl: 'http://127.0.0.1:8080', environment: 'test', ingestToken: 'test-token', debug: true, ...override,
+})
+
+test('runtime diagnostics have fixed fingerprints and preserve release locations', () => {
+  const asset = { bundleName: 'battle', assetPath: 'resources/coin.png', assetType: 'SpriteFrame' }
+  const a = runtimeErrorDiagnostics('ASSET_LOAD_FAILED', {
+    ...asset, error: { errMsg: 'HTTP 404: https://cdn.example.com/resources/coin.png?nonce=abc' },
+  })
+  const b = runtimeErrorDiagnostics('ASSET_LOAD_FAILED', {
+    ...asset, assetPath: 'https://user:pass@new-cdn.example/resources/coin.png?timestamp=202612050001',
+    error: { errMsg: 'HTTP 404: https://new-cdn.example/resources/coin.png?nonce=xyz' },
+  })
+  assert.equal(a.error_fingerprint, 'gap1-8aa4ffd32e9a71fb')
+  assert.equal(a.error_fingerprint, b.error_fingerprint)
+  assert.notEqual(a.error_fingerprint, runtimeErrorDiagnostics('ASSET_LOAD_FAILED', {
+    ...asset, assetPath: 'resources/gem.png', sanitizedMessage: a.sanitized_message,
+  }).error_fingerprint)
+  const js = runtimeErrorDiagnostics('JS_ERROR', { error: { name: 'TypeError', message: 'Cannot read coin',
+    stack: 'TypeError: Cannot read coin\n at tick (https://cdn.example.com/js/game.min.js?v=2026:104:22)\n next@js/entry.js:2:3' } })
+  assert.equal(js.error_fingerprint, 'gap1-89a3c65de31d95d5')
+  assert.equal(js.stack_trace, 'js/game.min.js:104:22\njs/entry.js:2:3')
+  assert.deepEqual([js.source_file, js.line_number, js.column_number], ['js/game.min.js', 104, 22])
+  assert.notEqual(js.error_fingerprint, runtimeErrorDiagnostics('JS_ERROR', { error: new RangeError('Invalid size') }).error_fingerprint)
+})
+
+test('runtime diagnostics redact unsafe data, clip UTF-8, and isolate hostile host callbacks', async () => {
+  const h = fakePlatform()
+  const sdk = createAnalytics(options(), h.adapter)
+  assert.equal(sdk.events.runtimeError('LEGACY', 'boot'), true)
+  assert.equal(sdk.events.runtimeError('LEGACY_MESSAGE', 'boot', 'Setup was interrupted'), true)
+  const error = {
+    get message() {
+      assert.equal(sdk.events.runtimeError('RECURSIVE'), false)
+      throw new Error('blocked accessor')
+    },
+    errMsg: 'Authorization: Bearer sample-secret',
+    stack: 'Error\n at login (C:\\Users\\Personal\\game.min.js:3:5)\n' +
+      Array.from({ length: 18 }, (_, i) => `at tick (js/build-${i}.js:2:9)`).join('\n'),
+    nickname: 'never read', password: 'never read',
+    toJSON() { assert.fail('the error object must never be serialized') },
+  }
+  assert.equal(sdk.events.runtimeError('JS_ERROR', 'boot', { error, level: -1, wave: 0 }), true)
+  assert.equal((await sdk.flush()).accepted, 3)
+  const [legacy, oldMessage, detailed] = h.records().map(event => event.properties)
+  assert.deepEqual(legacy, { error_code: 'LEGACY', stage: 'boot' })
+  assert.equal(oldMessage.sanitized_message, 'Setup was interrupted')
+  assert.equal(detailed.stack_trace.split('\n').length, 12)
+  assert.ok(detailed.stack_trace.startsWith('game.min.js:3:5'))
+  assert.ok(!JSON.stringify(detailed).match(/sample-secret|Personal|never read/))
+  assert.equal(detailed.wave, 0)
+  for (const key of ['sanitized_message', 'level', 'nickname', 'password']) assert.equal(detailed[key], undefined)
+  const clipped = runtimeErrorDiagnostics('JS_ERROR', '🚨'.repeat(250))
+  assert.equal(Buffer.byteLength(clipped.sanitized_message), 512)
+  const small = fakePlatform()
+  const constrained = createAnalytics(options({ maxPropertiesBytes: 256 }), small.adapter)
+  assert.equal(constrained.events.runtimeError('JS_ERROR', 'boot', '故'.repeat(300)), true)
+  assert.equal((await constrained.flush()).accepted, 1)
+  assert.deepEqual(small.records()[0].properties, { error_code: 'JS_ERROR', stage: 'boot' })
 })
 
 test('capture is asynchronous, immutable, and produces the complete frozen wire payload', async () => {

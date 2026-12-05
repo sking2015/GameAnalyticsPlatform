@@ -20,6 +20,7 @@ import (
 	"gameanalytics/internal/model"
 	"gameanalytics/internal/repository"
 	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 type Store interface {
@@ -30,6 +31,8 @@ type Store interface {
 	List(context.Context, repository.Filter, int, int, bool) ([]model.Event, bool, error)
 	FilterValues(context.Context, repository.Filter, string, string) ([]string, error)
 	AnalyticsEvents(context.Context, repository.Filter) ([]model.Event, error)
+	ExceptionEvents(context.Context, repository.Filter, analytics.ExceptionKey) ([]model.Event, error)
+	ExceptionSamples(context.Context, repository.Filter, []bson.ObjectID) ([]model.Event, error)
 	AnalyticsSummary(context.Context, repository.Filter) (analytics.EventSummary, error)
 	AnalyticsActiveCount(context.Context, repository.Filter) (int, error)
 	AnalyticsFirsts(context.Context, []analytics.User) ([]analytics.UserHistory, error)
@@ -68,6 +71,8 @@ func Router(ctx context.Context, cfg config.Config, store Store, initialized fun
 	})
 	admin.GET("/summary", a.summary)
 	admin.GET("/analytics", a.analyticsReport)
+	admin.GET("/analytics/exceptions", a.exceptions)
+	admin.GET("/analytics/exceptions/details", a.exceptionDetails)
 	admin.GET("/filter-values", a.filterValues)
 	admin.GET("/events", a.list)
 	admin.GET("/sessions/:id/events", a.list)
@@ -183,6 +188,12 @@ func (a api) ingest(c *gin.Context) {
 
 func (a api) gameFilter(c *gin.Context) (repository.Filter, error) {
 	var f repository.Filter
+	if environment := c.Query("environment"); environment != "" {
+		if environment != a.cfg.Environment {
+			return f, errors.New("environment does not match this deployment")
+		}
+		f.Environment = environment
+	}
 	games := c.QueryArray("game_id")
 	switch c.Query("all_games") {
 	case "true":
@@ -215,6 +226,10 @@ func (a api) query(c *gin.Context) (repository.Filter, error) {
 	}
 	f.Names, f.Users = c.QueryArray("event_name"), c.QueryArray("anonymous_id")
 	f.Sessions, f.Platforms = c.QueryArray("session_id"), c.QueryArray("platform")
+	f.Version = c.Query("game_version")
+	if f.Version != "" && !model.ValidText(f.Version, 64) {
+		return f, errors.New("invalid game_version filter")
+	}
 	if id := c.Param("id"); id != "" {
 		f.Sessions = []string{id}
 	}

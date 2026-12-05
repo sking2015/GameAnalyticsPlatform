@@ -1,5 +1,10 @@
 # GameAnalyticsSDK 更新记录
 
+## v1.2.0 · 2026-12-05
+
+- `runtimeError` 增加可选结构化诊断参数，支持资源路径、错误类型、消息、调用帧和稳定指纹。
+- 保留旧版调用、平台 Adapter 和离线队列，协议版本继续为 1。加入脱敏、固定指纹测试向量和真实 API 验收。
+
 ## v1.1.0 · 2026-12-03
 
 - 新增 `levelProgress(attempt, checkpoint, progress)` 和 `levelEvent(attempt, checkpoint, options)`，沿用当前关卡尝试的 `level` 与 `attempt_id`。

@@ -60,7 +60,7 @@ async function withBrowser({ base, credentials, run, port }, profile, check) {
       })
     }
     async function evaluate(expression) {
-      const result = await rpc('Runtime.evaluate', { expression, returnByValue: true })
+      const result = await rpc('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
       if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? 'browser evaluation failed')
       return result.result.value
     }
@@ -85,6 +85,72 @@ async function withBrowser({ base, credentials, run, port }, profile, check) {
       await closed
     }
   }
+}
+
+export async function captureRuntimeDiagnostics(options) {
+  const { date, run } = options
+  await withBrowser(options, 'runtime-diagnostics', async ({ evaluate, rpc }) => {
+    await rpc('Emulation.setDeviceMetricsOverride', { width: 1700, height: 1180, deviceScaleFactor: 1, mobile: false })
+    const click = (selector, label) => evaluate(`(() => {
+      const button = Array.from(document.querySelectorAll(${JSON.stringify(selector)}))
+        .find(node => node.textContent.trim() === ${JSON.stringify(label)})
+      if (!button || button.disabled) return false
+      button.click()
+      return true
+    })()`)
+    const save = async (name, clip) => {
+      const shot = await rpc('Page.captureScreenshot', { format: 'png', ...(clip ? { clip, captureBeyondViewport: true } : {}) })
+      await writeFile(path.join(run, name + '.png'), Buffer.from(shot.data, 'base64'))
+    }
+    await poll(() => click('.dashboard-nav button', '运营分析'), 'analytics navigation was unavailable')
+    await poll(() => click('.analytics-tabs button', '异常分析'), 'exception tab was unavailable')
+    await poll(() => evaluate('!document.querySelector(".analytics-filters button[type=submit]").disabled && !!document.querySelector(".analytics-table:not(.exception-diagnostics)")'),
+      'exception report was unavailable')
+    await evaluate(`(() => {
+      const form = document.querySelector('.analytics-filters')
+      for (const field of form.querySelectorAll('input[type="date"]')) {
+        field.value = ${JSON.stringify(date)}
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      form.querySelector('select').value = ${JSON.stringify(options.game)}
+      form.querySelector('select').dispatchEvent(new Event('change', { bubbles: true }))
+      form.querySelector('button[type="submit"]').click()
+    })()`)
+    await poll(() => evaluate('!!document.querySelector(".exception-diagnostics button.link")'), 'fingerprint groups did not render')
+    assert.equal(await click('.analytics-table:not(.exception-diagnostics) button.link', 'runtime_error'), true)
+    await poll(() => evaluate(`Array.from(document.querySelectorAll('.exception-diagnostics tbody tr')).some(row =>
+      row.textContent.includes('textures/coin.png') && row.textContent.includes('ASSET_LOAD_FAILED'))`), 'type drill-down did not show assets')
+    const panel = await evaluate(`(() => {
+      const { x, y, width, height } = document.querySelector('.exception-diagnostics').getBoundingClientRect()
+      return { x: x + scrollX, y: y + scrollY, width, height, scale: 1 }
+    })()`)
+    await save('runtime-diagnostics-groups', panel)
+    await evaluate(`Array.from(document.querySelectorAll('.analytics-table:not(.exception-diagnostics) tbody tr'))
+      .find(row => row.cells[0]?.textContent.trim() === 'runtime_error' && row.cells[1]?.textContent === 'JS_ERROR')
+      .querySelector('button').click()`)
+    await poll(() => evaluate(`Array.from(document.querySelectorAll('.exception-diagnostics tbody tr')).some(row =>
+      row.textContent.includes('Cannot read coin'))`), 'JS exception groups did not render')
+    await evaluate(`Array.from(document.querySelectorAll('.exception-diagnostics tbody tr'))
+      .find(row => row.textContent.includes('Cannot read coin')).querySelector('button').click()`)
+    await poll(() => evaluate('document.querySelector(".diagnostic-stack")?.textContent.includes("bundles/game.min.js:104:22")'),
+      'fingerprint detail did not render the release stack')
+    assert.equal(await evaluate('document.querySelector(".diagnostic-fields").textContent.includes("Cannot read coin")'), true)
+    assert.equal(await evaluate('!window.__runtimeInjection && !document.querySelector(".diagnostic-fields img")'), true)
+    await rpc('Page.bringToFront')
+    await rpc('Browser.grantPermissions', { origin: options.base, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] })
+    assert.equal(await click('.el-dialog button', '复制诊断信息'), true)
+    await poll(() => evaluate('document.querySelector(".el-dialog").textContent.includes("诊断信息已复制")'), 'copy action did not complete')
+    assert.equal(await evaluate('navigator.clipboard.readText().then(text => JSON.parse(text).stack_trace.includes("bundles/game.min.js:104:22"))'), true)
+    await poll(() => evaluate('!document.querySelector(".dialog-fade-enter-active")'), 'details dialog did not settle')
+    await save('runtime-diagnostics-detail')
+    assert.equal(await click('.exception-samples button', '原始属性'), true)
+    await poll(() => evaluate('Array.from(document.querySelectorAll(".el-dialog")).some(dialog => dialog.textContent.includes("事件属性") && dialog.querySelector("pre")?.textContent.includes("stack_trace"))'),
+      'existing raw-event dialog did not open')
+    await evaluate('Array.from(document.querySelectorAll(".el-dialog")).find(dialog => dialog.textContent.includes("事件属性")).querySelector(".el-dialog__headerbtn").click()')
+    assert.equal(await click('.exception-samples button', '会话时间线'), true)
+    await poll(() => evaluate('document.querySelector(".events h2")?.textContent === "会话时间线" && document.querySelector(".events").textContent.includes("app_boot")'),
+      'scoped session timeline did not render')
+  })
 }
 
 export async function captureDashboard(options) {
@@ -229,8 +295,9 @@ export async function captureAnalytics(options) {
       await writeFile(path.join(run, `m2-${ids[i]}.png`), Buffer.from(screenshot.data, 'base64'))
     }
     await evaluate('document.querySelectorAll(".analytics-tabs button")[4].click()')
-    await poll(() => evaluate('!!document.querySelector(".analytics-table .link")'), 'anomaly trace did not render')
-    await evaluate('document.querySelectorAll(".analytics-table .link")[1].click()')
+    const sessionLink = `Array.from(document.querySelectorAll('.analytics-table button.link')).find(button => button.textContent.trim() === '会话')`
+    await poll(() => evaluate(`!!(${sessionLink})`), 'anomaly trace did not render')
+    await evaluate(`(${sessionLink}).click()`)
     await poll(() => evaluate('document.querySelector(".events h2").textContent === "会话时间线"'), 'analytics session trace did not open')
   })
 }

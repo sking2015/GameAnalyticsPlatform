@@ -1,0 +1,11 @@
+{
+  "ingest_ms": 19126,
+  "groups_query_ms": 1338,
+  "bytes": 8558,
+  "at_cap_status": 200,
+  "over_cap_status": 422,
+  "over_cap_body": {
+    "error": "当前范围需要扫描超过 50,000 条事件，请缩短日期或筛选游戏、版本和平台。"
+  },
+  "filtered_status": 200
+}
