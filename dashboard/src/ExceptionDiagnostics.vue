@@ -21,7 +21,6 @@ interface Detail extends Page {
 
 const props = defineProps<{ scope: string; timeZone: string; reportBusy: boolean; type?: ExceptionType }>()
 const emit = defineEmits<{ unauthorized: []; trace: [trace: Trace]; sample: [event: EventRow] }>()
-const legacy = '旧版客户端未上报详细信息'
 const panels = {
   assets: { id: 'assets', title: '资源加载失败', code: 'ASSET_LOAD_FAILED' },
   js: { id: 'js', title: 'JavaScript 错误', code: 'JS_ERROR' },
@@ -72,7 +71,7 @@ function title(group: Group) {
 }
 
 function summary(group: Group) {
-  if (group.error_fingerprint === 'legacy') return legacy
+  if (group.error_fingerprint === 'legacy') return '缺少有效错误指纹'
   if (isJavaScript(group) && group.sanitized_message) return ''
   return group.sanitized_message
 }

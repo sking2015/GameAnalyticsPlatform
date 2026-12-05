@@ -16,6 +16,8 @@ var diagnosticLimits = map[string]int{
 	"source_file": 512, "scene": 128, "line_number": 0, "column_number": 0, "level": 0, "wave": 0,
 }
 
+var sdkFingerprintPattern = regexp.MustCompile(`^gap1-[0-9a-f]{16}$`)
+
 var (
 	diagnosticSensitive = regexp.MustCompile(`(?i)\b(authorization|cookies?|((access|refresh|id|auth)[_ -]?)?token|password|passwd|secret|credentials?|nickname|email|phone(number)?|player[_ -]?save|save[_ -]?data|login[_ -]?(code|ticket)|session[_ -]?id|user[_ -]?id|anonymous[_ -]?id|api[_ -]?key)\b\s*["']?\s*[:=]|\b(bearer|basic)\s+\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(\+?\d[ ().-]*){7,}\d|[\w-]{16,}\.[\w-]{16,}\.[\w-]{16,}`)
 	diagnosticURL       = regexp.MustCompile(`(?i)[a-z][a-z\d+.-]*://|//[\w@.-]|\S[?&][^\s=]*=|(^|\s)(data|javascript):`)
@@ -80,7 +82,9 @@ func cleanRuntimeMap(props map[string]any, depth int) {
 }
 
 func ValidFingerprint(value string) bool {
-	return value != "legacy" && fingerprintPattern.MatchString(value) && !diagnosticSensitive.MatchString(value)
+	// A numeric run in a canonical SDK hash can look like a phone number.
+	return sdkFingerprintPattern.MatchString(value) ||
+		(value != "legacy" && fingerprintPattern.MatchString(value) && !diagnosticSensitive.MatchString(value))
 }
 
 func safeDiagnosticText(text string) bool {
