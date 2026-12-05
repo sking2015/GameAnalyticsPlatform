@@ -116,33 +116,39 @@ export async function captureRuntimeDiagnostics(options) {
       form.querySelector('select').dispatchEvent(new Event('change', { bubbles: true }))
       form.querySelector('button[type="submit"]').click()
     })()`)
-    await poll(() => evaluate('!!document.querySelector(".exception-diagnostics button.link")'), 'fingerprint groups did not render')
-    assert.equal(await click('.analytics-table:not(.exception-diagnostics) button.link', 'runtime_error'), true)
-    await poll(() => evaluate(`Array.from(document.querySelectorAll('.exception-diagnostics tbody tr')).some(row =>
-      row.textContent.includes('textures/coin.png') && row.textContent.includes('ASSET_LOAD_FAILED'))`), 'type drill-down did not show assets')
+    await poll(() => evaluate('document.querySelector("#diagnostic-assets")?.textContent.includes("textures/coin.png")'),
+      'asset cards did not render')
     const panel = await evaluate(`(() => {
-      const { x, y, width, height } = document.querySelector('.exception-diagnostics').getBoundingClientRect()
+      const { x, y, width, height } = document.querySelector('#diagnostic-assets').getBoundingClientRect()
       return { x: x + scrollX, y: y + scrollY, width, height, scale: 1 }
     })()`)
     await save('runtime-diagnostics-groups', panel)
+    await poll(() => evaluate('Boolean(document.querySelector("#diagnostic-js .diagnostic-stack code")?.textContent.includes("bundles/game.min.js:"))'),
+      'JavaScript stack was not automatically opened')
     await evaluate(`Array.from(document.querySelectorAll('.analytics-table:not(.exception-diagnostics) tbody tr'))
       .find(row => row.cells[0]?.textContent.trim() === 'runtime_error' && row.cells[1]?.textContent === 'JS_ERROR')
       .querySelector('button').click()`)
-    await poll(() => evaluate(`Array.from(document.querySelectorAll('.exception-diagnostics tbody tr')).some(row =>
-      row.textContent.includes('Cannot read coin'))`), 'JS exception groups did not render')
-    await evaluate(`Array.from(document.querySelectorAll('.exception-diagnostics tbody tr'))
-      .find(row => row.textContent.includes('Cannot read coin')).querySelector('button').click()`)
-    await poll(() => evaluate('document.querySelector(".diagnostic-stack")?.textContent.includes("bundles/game.min.js:104:22")'),
+    await poll(() => evaluate(`Array.from(document.querySelectorAll('#diagnostic-all .diagnostic-group h3')).some(heading =>
+      heading.textContent.includes('Cannot read coin'))`), 'JS exception groups did not render')
+    await evaluate(`(() => {
+      const group = Array.from(document.querySelectorAll('#diagnostic-all .diagnostic-group'))
+        .find(row => row.querySelector('h3').textContent.includes('Cannot read coin'))
+      const button = group.querySelector('button[aria-expanded]')
+      if (button.getAttribute('aria-expanded') === 'false') button.click()
+    })()`)
+    await poll(() => evaluate('Boolean(document.querySelector("#diagnostic-all .diagnostic-stack code")?.textContent.includes("bundles/game.min.js:104:22"))'),
       'fingerprint detail did not render the release stack')
-    assert.equal(await evaluate('document.querySelector(".diagnostic-fields").textContent.includes("Cannot read coin")'), true)
+    assert.equal(await evaluate('document.querySelector("#diagnostic-all .diagnostic-group:has(.diagnostic-stack) h3").textContent.includes("Cannot read coin")'), true)
+    assert.equal(await evaluate('document.querySelector(".diagnostic-fields").textContent.includes("Battle")'), true)
     assert.equal(await evaluate('!window.__runtimeInjection && !document.querySelector(".diagnostic-fields img")'), true)
     await rpc('Page.bringToFront')
     await rpc('Browser.grantPermissions', { origin: options.base, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] })
-    assert.equal(await click('.el-dialog button', '复制诊断信息'), true)
-    await poll(() => evaluate('document.querySelector(".el-dialog").textContent.includes("诊断信息已复制")'), 'copy action did not complete')
+    assert.equal(await click('.diagnostic-detail button', '复制诊断信息'), true)
+    await poll(() => evaluate('document.querySelector(".diagnostic-detail").textContent.includes("诊断信息已复制")'), 'copy action did not complete')
     assert.equal(await evaluate('navigator.clipboard.readText().then(text => JSON.parse(text).stack_trace.includes("bundles/game.min.js:104:22"))'), true)
-    await poll(() => evaluate('!document.querySelector(".dialog-fade-enter-active")'), 'details dialog did not settle')
+    await evaluate('document.querySelector(".diagnostic-group:has(.diagnostic-stack)").scrollIntoView({ block: "start" })')
     await save('runtime-diagnostics-detail')
+    await evaluate('document.querySelector(".diagnostic-extra:has(.exception-samples)").open = true')
     assert.equal(await click('.exception-samples button', '原始属性'), true)
     await poll(() => evaluate('Array.from(document.querySelectorAll(".el-dialog")).some(dialog => dialog.textContent.includes("事件属性") && dialog.querySelector("pre")?.textContent.includes("stack_trace"))'),
       'existing raw-event dialog did not open')

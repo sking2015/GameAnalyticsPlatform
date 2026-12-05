@@ -3,6 +3,7 @@ package analytics
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"time"
 
 	"gameanalytics/internal/model"
@@ -33,8 +34,13 @@ type ExceptionKey struct {
 
 type ExceptionQuery struct {
 	ExceptionKey
+	Filters    ExceptionFilters
 	Sort       string
 	Page, Size int
+}
+
+type ExceptionFilters struct {
+	Kinds, Codes, Stages, Fingerprints []string
 }
 
 type ExceptionGroup struct {
@@ -100,6 +106,46 @@ func (k ExceptionKey) matches(e ExceptionKey) bool {
 		(k.Fingerprint == "" || k.Fingerprint == e.Fingerprint)
 }
 
+func (f ExceptionFilters) matches(k ExceptionKey) bool {
+	includes := func(values []string, value string) bool {
+		return len(values) == 0 || slices.Contains(values, value)
+	}
+	return includes(f.Kinds, k.Kind) && includes(f.Codes, k.Code) &&
+		includes(f.Stages, k.Stage) && includes(f.Fingerprints, k.Fingerprint)
+}
+
+func ExceptionOptions(events []model.Event, filters ExceptionFilters, field, search string, limit int) []string {
+	seen := map[string]bool{}
+	options := []string{}
+	search = strings.ToLower(search)
+	for _, e := range events {
+		if !isException(e) {
+			continue
+		}
+		k := exceptionKey(e)
+		if !filters.matches(k) {
+			continue
+		}
+		var value string
+		switch field {
+		case "event_name":
+			value = k.Kind
+		case "error_code":
+			value = k.Code
+		case "stage":
+			value = k.Stage
+		case "error_fingerprint":
+			value = k.Fingerprint
+		}
+		if value != "" && !seen[value] && strings.Contains(strings.ToLower(value), search) {
+			seen[value] = true
+			options = append(options, value)
+		}
+	}
+	slices.Sort(options)
+	return options[:min(limit, len(options))]
+}
+
 func exceptionNewest(a, b model.Event) int {
 	if n := compare(b, a); n != 0 {
 		return n
@@ -130,7 +176,7 @@ func ExceptionGroups(events []model.Event, q ExceptionQuery) ExceptionPage {
 	p := ExceptionPage{Items: []ExceptionGroup{}, Page: q.Page, Size: q.Size}
 	for _, event := range events {
 		k := exceptionKey(event)
-		if !isException(event) || !q.ExceptionKey.matches(k) {
+		if !isException(event) || !q.ExceptionKey.matches(k) || !q.Filters.matches(k) {
 			continue
 		}
 		group := groups[k]

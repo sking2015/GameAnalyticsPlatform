@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"slices"
 
 	"gameanalytics/internal/analytics"
 	"gameanalytics/internal/model"
@@ -9,17 +10,21 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-func (s *Store) ExceptionEvents(ctx context.Context, f Filter, key analytics.ExceptionKey) ([]model.Event, error) {
+func (s *Store) ExceptionEvents(ctx context.Context, f Filter, filters analytics.ExceptionFilters) ([]model.Event, error) {
 	match := f.match()
 	match[pendingField] = false
-	if key.Code != "" && key.Code != "unknown" {
-		match["properties.error_code"] = key.Code
-	}
-	if key.Stage != "" && key.Stage != "unknown" {
-		match["properties.stage"] = key.Stage
-	}
-	if model.ValidFingerprint(key.Fingerprint) {
-		match["properties.error_fingerprint"] = key.Fingerprint
+	for _, item := range []struct {
+		name, fallback string
+		values         []string
+	}{
+		{"error_code", "unknown", filters.Codes},
+		{"stage", "unknown", filters.Stages},
+		{"error_fingerprint", analytics.LegacyFingerprint, filters.Fingerprints},
+	} {
+		// Fallback groups also include missing or invalid values and are resolved after projection.
+		if len(item.values) > 0 && !slices.Contains(item.values, item.fallback) {
+			match["properties."+item.name] = bson.M{"$in": item.values}
+		}
 	}
 	props := bson.M{}
 	for _, name := range []string{"error_code", "stage", "result", "device_model", "scene"} {

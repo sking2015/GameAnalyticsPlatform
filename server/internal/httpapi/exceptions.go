@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"gameanalytics/internal/analytics"
@@ -27,20 +28,41 @@ func (a api) exceptionQuery(c *gin.Context, detail bool) (repository.Filter, ana
 	}
 	f.Environment = a.cfg.Environment
 	q.Version, q.Platform = c.Query("game_version"), c.Query("platform")
-	q.Kind, q.Code, q.Stage = c.Query("event_name"), c.Query("error_code"), c.Query("stage")
-	q.Fingerprint, q.Sort = c.Query("error_fingerprint"), c.DefaultQuery("sort", "events")
+	q.Sort = c.DefaultQuery("sort", "events")
 	if (q.Version != "" && !model.ValidText(q.Version, 64)) || (q.Platform != "" && !model.ValidText(q.Platform, 32)) ||
-		len(q.Code) > 512 || len(q.Stage) > 512 || (q.Sort != "events" && q.Sort != "users") ||
-		(q.Fingerprint != "" && q.Fingerprint != analytics.LegacyFingerprint && !model.ValidFingerprint(q.Fingerprint)) {
+		(q.Sort != "events" && q.Sort != "users") {
 		return f, q, errors.New("invalid exception filters")
 	}
 	plan, _ := analytics.PlanSection("exceptions")
 	f.Names = plan.EventNames
-	if q.Kind != "" {
-		if !slices.Contains(f.Names, q.Kind) {
-			return f, q, errors.New("invalid exception event_name")
+	for _, field := range []struct {
+		name   string
+		values *[]string
+		valid  func(string) bool
+	}{
+		{"event_name", &q.Filters.Kinds, func(value string) bool { return slices.Contains(plan.EventNames, value) }},
+		{"error_code", &q.Filters.Codes, func(value string) bool { return len(value) <= 512 }},
+		{"stage", &q.Filters.Stages, func(value string) bool { return len(value) <= 512 }},
+		{"error_fingerprint", &q.Filters.Fingerprints, func(value string) bool {
+			return value == analytics.LegacyFingerprint || model.ValidFingerprint(value)
+		}},
+	} {
+		values := c.QueryArray(field.name)
+		if len(values) > 50 {
+			return f, q, fmt.Errorf("select at most 50 values for %s", field.name)
 		}
-		f.Names = []string{q.Kind}
+		for _, value := range values {
+			if value == "" {
+				continue
+			}
+			if !field.valid(value) {
+				return f, q, fmt.Errorf("invalid exception %s", field.name)
+			}
+			*field.values = append(*field.values, value)
+		}
+	}
+	if len(q.Filters.Kinds) > 0 {
+		f.Names = q.Filters.Kinds
 	}
 	f.Version = q.Version
 	if q.Platform != "" {
@@ -48,11 +70,12 @@ func (a api) exceptionQuery(c *gin.Context, detail bool) (repository.Filter, ana
 	}
 	maxSize, defaultSize := 50, "20"
 	if detail {
-		if c.Query("all_games") != "" || len(f.Games) != 1 || q.Version == "" || q.Platform == "" || q.Kind == "" ||
-			q.Code == "" || q.Stage == "" || q.Fingerprint == "" {
+		if c.Query("all_games") != "" || len(f.Games) != 1 || q.Version == "" || q.Platform == "" ||
+			len(q.Filters.Kinds) != 1 || len(q.Filters.Codes) != 1 || len(q.Filters.Stages) != 1 || len(q.Filters.Fingerprints) != 1 {
 			return f, q, errors.New("provide the complete exception group key")
 		}
 		q.Game = f.Games[0]
+		q.Kind, q.Code, q.Stage, q.Fingerprint = q.Filters.Kinds[0], q.Filters.Codes[0], q.Filters.Stages[0], q.Filters.Fingerprints[0]
 		maxSize, defaultSize = 10, "5"
 	}
 	var pageErr, sizeErr error
@@ -64,10 +87,25 @@ func (a api) exceptionQuery(c *gin.Context, detail bool) (repository.Filter, ana
 	return f, q, nil
 }
 
-func (a api) exceptions(c *gin.Context)       { a.queryExceptions(c, false) }
-func (a api) exceptionDetails(c *gin.Context) { a.queryExceptions(c, true) }
+func (a api) exceptions(c *gin.Context)       { a.queryExceptions(c, false, "", "") }
+func (a api) exceptionDetails(c *gin.Context) { a.queryExceptions(c, true, "", "") }
 
-func (a api) queryExceptions(c *gin.Context, detail bool) {
+func (a api) exceptionFilterValues(c *gin.Context) {
+	field, search := c.Query("field"), strings.TrimSpace(c.Query("search"))
+	switch field {
+	case "event_name", "error_code", "stage", "error_fingerprint":
+	default:
+		fail(c, http.StatusBadRequest, "invalid exception filter field")
+		return
+	}
+	if search != "" && !model.ValidText(search, 512) {
+		fail(c, http.StatusBadRequest, "invalid exception filter search")
+		return
+	}
+	a.queryExceptions(c, false, field, search)
+}
+
+func (a api) queryExceptions(c *gin.Context, detail bool, optionField, search string) {
 	f, q, err := a.exceptionQuery(c, detail)
 	if err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
@@ -86,13 +124,17 @@ func (a api) queryExceptions(c *gin.Context, detail bool) {
 	f.To = minTime(f.To, time.Now())
 	var events []model.Event
 	if f.From.Before(f.To) {
-		events, err = a.store.ExceptionEvents(ctx, f, q.ExceptionKey)
+		events, err = a.store.ExceptionEvents(ctx, f, q.Filters)
 	}
 	if errors.Is(err, repository.ErrAnalyticsLimit) {
 		fail(c, http.StatusUnprocessableEntity, "当前范围需要扫描超过 50,000 条事件，请缩短日期或筛选游戏、版本和平台。")
 		return
 	}
 	if a.analyticsFailure(c, "exception events", err) {
+		return
+	}
+	if optionField != "" {
+		c.JSON(http.StatusOK, gin.H{"values": analytics.ExceptionOptions(events, q.Filters, optionField, search, 50)})
 		return
 	}
 	if !detail {

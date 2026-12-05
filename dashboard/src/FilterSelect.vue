@@ -4,11 +4,13 @@ import { ElOption, ElSelect } from 'element-plus'
 
 const props = defineProps<{
   id: string
-  field?: 'event_name' | 'anonymous_id' | 'session_id' | 'platform' | 'game_version'
+  field?: 'event_name' | 'anonymous_id' | 'session_id' | 'platform' | 'game_version' | 'error_code' | 'stage' | 'error_fingerprint'
+  endpoint?: 'filter-values' | 'analytics/exceptions/filter-values'
   label: string
   scope?: string
   choices?: string[]
   disabled?: boolean
+  maxSelections?: number
 }>()
 const value = defineModel<string>({ default: '' })
 const selected = defineModel<string[]>('selected')
@@ -48,7 +50,7 @@ async function load(search = '') {
   query.set('field', props.field)
   if (search.trim()) query.set('search', search.trim())
   try {
-    const response = await fetch(`${import.meta.env.BASE_URL}api/v1/admin/filter-values?${query}`, { signal: controller.signal })
+    const response = await fetch(`${import.meta.env.BASE_URL}api/v1/admin/${props.endpoint ?? 'filter-values'}?${query}`, { signal: controller.signal })
     if (controller.signal.aborted) return
     if (response.status === 401) {
       emit('unauthorized')
@@ -73,15 +75,16 @@ async function load(search = '') {
     <label :for="id">{{ label }}</label>
     <ElSelect :id="id" v-model="selection" :aria-label="label" :disabled="disabled"
       filterable :remote="!!field" remote-show-suffix :empty-values="[null, undefined]" placeholder="全部"
-      :multiple="multiple" :clearable="multiple" :collapse-tags="multiple" :collapse-tags-tooltip="multiple"
-      :popper-class="multiple ? 'filter-checkbox-menu' : undefined"
+      :multiple="multiple" :multiple-limit="maxSelections" :clearable="multiple" :collapse-tags="multiple" :collapse-tags-tooltip="multiple"
+      fit-input-width :popper-class="multiple ? 'filter-select-menu filter-checkbox-menu' : 'filter-select-menu'"
       :loading="loading" :remote-method="load">
+      <template #label="{ label }">
+        <span class="filter-selected-label" :title="label">{{ label }}</span>
+      </template>
       <ElOption v-if="!multiple" label="全部" value="" />
-      <ElOption v-for="option in visibleOptions" :key="option" :label="option" :value="option">
-        <template v-if="multiple">
-          <span class="filter-option-checkbox" aria-hidden="true">{{ selected?.includes(option) ? '✓' : '' }}</span>
-          <span class="filter-option-label">{{ option }}</span>
-        </template>
+      <ElOption v-for="option in visibleOptions" :key="option" :label="option" :value="option" :title="option">
+        <span v-if="multiple" class="filter-option-checkbox" aria-hidden="true">{{ selected?.includes(option) ? '✓' : '' }}</span>
+        <span class="filter-option-label">{{ option }}</span>
       </ElOption>
       <template #empty>
         <span v-if="loading">正在加载</span>
